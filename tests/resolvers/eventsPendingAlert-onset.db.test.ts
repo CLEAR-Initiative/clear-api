@@ -20,8 +20,8 @@ import type { Context } from "../../src/context.js";
 const RUN = `epa-onset-${Date.now()}`;
 const LOCATION = `${RUN}-loc`;
 const GLIDE = "rs"; // conflict / remote violence, as the incident's events were
+const DISASTER_TYPE = `${RUN}-dt`;
 const eventIds: string[] = [];
-let disasterTypeId: string;
 
 const HOUR = 3_600_000;
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR);
@@ -76,31 +76,44 @@ describeIfDb("eventsPendingAlert — onset bound", () => {
     // The queue drops events whose types are all NRC-irrelevant, so the glide
     // code these events carry has to be relevant or nothing would surface and
     // every assertion below would pass for the wrong reason.
-    const dt = await prisma.disasterTypes.create({
+    await prisma.disasterTypes.create({
       data: {
+        // Explicit id: with a generated one assigned to a `let`, a beforeAll
+        // that failed before the assignment left afterAll deleting with
+        // `id: undefined`, which Prisma treats as no filter at all — it would
+        // delete every disaster type in the database.
+        id: DISASTER_TYPE,
         disasterType: `${RUN}-remote-violence`,
         disasterClass: "conflict",
         glideNumber: GLIDE,
         nrcRelevant: true,
       },
     });
-    disasterTypeId = dt.id;
+
+    // Seeded here, not in the test bodies: every `it` below asserts against
+    // the whole queue, so running one in isolation (`-t`) must still see the
+    // fixtures it reasons about.
+    await Promise.all([
+      pendingEvent({ label: "fresh onset", heardHoursAgo: 2, onsetHoursAgo: 3 }),
+      pendingEvent({ label: "onset unknown", heardHoursAgo: 2, onsetHoursAgo: null }),
+      pendingEvent({ label: "onset 4 days", heardHoursAgo: 2, onsetHoursAgo: 96 }),
+      pendingEvent({ label: "onset 424 days", heardHoursAgo: 31, onsetHoursAgo: 424 * 24 }),
+      pendingEvent({ label: "heard 5 days ago", heardHoursAgo: 120, onsetHoursAgo: 1 }),
+      pendingEvent({ label: "heard 5 days ago, no onset", heardHoursAgo: 120, onsetHoursAgo: null }),
+      pendingEvent({ label: "onset 9h", heardHoursAgo: 1, onsetHoursAgo: 9 }),
+      pendingEvent({ label: "heard 11h", heardHoursAgo: 11, onsetHoursAgo: 1 }),
+    ]);
   });
 
   afterAll(async () => {
     await prisma.events.deleteMany({ where: { id: { in: eventIds } } });
     await prisma.locations.deleteMany({ where: { id: LOCATION } });
-    await prisma.disasterTypes.deleteMany({ where: { id: disasterTypeId } });
+    await prisma.disasterTypes.deleteMany({ where: { id: DISASTER_TYPE } });
   });
 
   it("suppresses a recently-reported event whose onset is old, and keeps the rest", async () => {
-    // Heard inside the window in every case — bound 1 passes for all four, so
+    // All four were heard inside the window, so bound 1 passes for each and
     // only the onset decides.
-    await pendingEvent({ label: "fresh onset", heardHoursAgo: 2, onsetHoursAgo: 3 });
-    await pendingEvent({ label: "onset unknown", heardHoursAgo: 2, onsetHoursAgo: null });
-    await pendingEvent({ label: "onset 4 days", heardHoursAgo: 2, onsetHoursAgo: 96 });
-    await pendingEvent({ label: "onset 424 days", heardHoursAgo: 31, onsetHoursAgo: 424 * 24 });
-
     const titles = await queue();
 
     expect(titles).toContain("fresh onset");
@@ -115,29 +128,28 @@ describeIfDb("eventsPendingAlert — onset bound", () => {
   it("still suppresses an old-signal event, onset or no onset", async () => {
     // Bound 1 on its own, unchanged: backdated backfill must not alert even
     // when its onset is recent.
-    await pendingEvent({ label: "heard 5 days ago", heardHoursAgo: 120, onsetHoursAgo: 1 });
-    await pendingEvent({ label: "heard 5 days ago, no onset", heardHoursAgo: 120, onsetHoursAgo: null });
-
     const titles = await queue();
 
     expect(titles).not.toContain("heard 5 days ago");
     expect(titles).not.toContain("heard 5 days ago, no onset");
   });
 
-  it("treats the bound as inclusive on both axes", async () => {
-    // Just inside and just outside a 10h window, to pin the boundary rather
-    // than leave it to luck.
-    await pendingEvent({ label: "onset 9h", heardHoursAgo: 1, onsetHoursAgo: 9 });
-    await pendingEvent({ label: "onset 11h", heardHoursAgo: 1, onsetHoursAgo: 11 });
-
+  it("applies a custom maxAgeHours to BOTH axes, not just the signal one", async () => {
+    // Deliberately not a claim about the exact `gte` boundary: the resolver
+    // takes its own `Date.now()` milliseconds after these rows were written,
+    // so a row placed exactly at the cutoff lands just outside it and the
+    // assertion would be a coin toss. What is checked is that a narrower
+    // window really is applied, and to the onset as well as the signal.
     const titles = await queue(10);
 
-    expect(titles).toContain("onset 9h");
-    expect(titles).not.toContain("onset 11h");
+    expect(titles).toContain("onset 9h"); // inside on both axes
+    expect(titles).not.toContain("onset 4 days"); // onset axis excludes it
+    expect(titles).not.toContain("heard 11h"); // signal axis excludes it
   });
 
   it("maxAgeHours=0 disables BOTH bounds, exposing the whole backlog", async () => {
-    // The escape hatch for a deliberate replay: nothing is held back.
+    // The escape hatch for a deliberate replay: nothing is held back. Reads
+    // only fixtures from beforeAll, so it passes when run on its own too.
     const titles = await queue(0);
 
     expect(titles).toContain("onset 424 days");
