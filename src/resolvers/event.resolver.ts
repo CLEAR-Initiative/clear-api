@@ -300,18 +300,35 @@ export const eventResolvers = {
       requireRole(context, ["admin", "pipeline"]);
       const take = Math.min(Math.max(args.first ?? 100, 1), 500);
       const minSeverity = args.minSeverity ?? 4;
-      // Age bound on the LATEST signal's real-world time: only events that are
-      // recently active surface for alerting. This keeps the historical backlog
-      // and backdated backfill (e.g. weeks-old ACLED events replayed on ingest)
-      // out — such signals are grouped into their event but must NOT alert. 0
-      // disables the bound. Default 48h.
+      // Two age bounds, both at `maxAgeHours` (default 48h, 0 disables both).
+      //
+      //   1. `lastSignalCreatedAt` — the newest member signal's `publishedAt`,
+      //      despite the column's name (the pipeline writes it from the
+      //      signal's publication time). This is when we HEARD, and it keeps
+      //      the historical backlog and backdated backfill out: weeks-old
+      //      ACLED events replayed on ingest are grouped into their event but
+      //      must not alert.
+      //
+      //   2. `startedAt` — when the event actually BEGAN, when that is known.
+      //      Heard-recently is not the same as happened-recently, and alerting
+      //      on the first alone sent subscribers mail about incidents days or
+      //      months old: of 48 alerts raised in one run, 24 had an onset older
+      //      than 48h and one had an onset 424 days old, because a fresh post
+      //      about an old incident looks exactly like breaking news to bound 1
+      //      (clear #1732).
+      //
+      // A NULL onset passes. That is deliberate, not a loophole: for a
+      // breaking-news feed an unresolvable onset is the normal case — "drone
+      // strike on Ad-Damazin now" carries no date either — so suppressing
+      // every null-onset event would silence real alerts. Such an event is
+      // still bounded by (1), which is all we know about it.
       const maxAgeHours = args.maxAgeHours ?? 48;
+      const cutoff = new Date(Date.now() - maxAgeHours * 3_600_000);
       const recentOnly =
         maxAgeHours > 0
           ? {
-              lastSignalCreatedAt: {
-                gte: new Date(Date.now() - maxAgeHours * 3_600_000),
-              },
+              lastSignalCreatedAt: { gte: cutoff },
+              OR: [{ startedAt: null }, { startedAt: { gte: cutoff } }],
             }
           : {};
       const include = eventTranslationsInclude(context.locale);
@@ -756,9 +773,18 @@ export const eventResolvers = {
             // null clears the end date; omitted leaves it untouched.
             validTo:
               input.validTo === null ? null : input.validTo ? new Date(input.validTo) : undefined,
-            startedAt: input.startedAt ? new Date(input.startedAt) : undefined,
-            // null clears; omitted leaves untouched. Same for the accuracy +
-            // magnitude fields — pass null through so a correction can clear them.
+            // null clears; omitted leaves untouched. Same for the end date, the
+            // accuracy + magnitude fields — pass null through so a correction
+            // can clear them.
+            //
+            // `startedAt` used to coerce any falsy value to `undefined`, which
+            // Prisma omits, so a caller could not clear an onset at all: the
+            // write looked like it worked and left the column as it was. That
+            // matters since the alert gate reads `startedAt` and suppresses an
+            // event whose onset is older than the bound — an invented onset the
+            // pipeline later rejects would otherwise keep a recent event from
+            // ever alerting (clear #1732).
+            startedAt: dateOrKeep(input.startedAt),
             endedAt: dateOrKeep(input.endedAt),
             startedAtAccuracy: input.startedAtAccuracy,
             endedAtAccuracy: input.endedAtAccuracy,
@@ -784,7 +810,11 @@ export const eventResolvers = {
         if (byPipeline) {
           await writeEventFacts(tx, id, input, {
             // The same tests as the update above: what it writes, it sets.
-            startedAt: !!input.startedAt,
+            // `!== undefined`, not truthiness: an explicit null CLEARS the
+            // onset, and the facts log carries the previous value forward when
+            // this flag is false — so a clear recorded as "not set" would log
+            // an onset the event no longer has.
+            startedAt: input.startedAt !== undefined,
             startedAtAccuracy: input.startedAtAccuracy !== undefined,
             // The first Signal date only moves earlier, so the call sets it when it moves it.
             firstSignalCreatedAt: !!input.firstSignalCreatedAt && row.firstSignalCreatedAt < existing.firstSignalCreatedAt,
