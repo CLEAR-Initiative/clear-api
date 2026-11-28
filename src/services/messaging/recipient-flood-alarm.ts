@@ -106,10 +106,16 @@ function defaultRaise(alarm: RecipientFloodAlarm): void {
 
   // `captureException` with a synthetic Error rather than `captureMessage`, so
   // it groups and renders like the handled errors this service already reports.
+  //
+  // ERROR level, not warning: someone being buried in mail is a fault to act
+  // on, and GlitchTip's notification routing is what carries it to whoever is
+  // on call. A warning-level issue still lands in GlitchTip but reads as
+  // informational, which is how a flood goes unnoticed for a day — the thing
+  // this alarm exists to prevent (clear #1744).
   const err = new Error(message);
   err.name = "RecipientMailFlood";
   Sentry.captureException(err, {
-    level: "warning",
+    level: "error",
     tags: { alarm: "recipient_mail_flood", sent_by: alarm.sentBy },
     extra: {
       recipient: alarm.recipient,
