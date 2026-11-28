@@ -389,8 +389,12 @@ events whose types are all out-of-interest never alert, so they are not
 queued), oldest-first by the event's earliest-signal timestamp — the Dagster
 alert-stage queue. `first` caps the
 batch (default 100, max 500); `minSeverity` floors the severity (default 4);
-`maxAgeHours` bounds staleness on the latest signal's real-world time so the
-historical backlog / backdated backfill never alerts (default 48; 0 disables).
+`maxAgeHours` bounds staleness TWICE, at the same value: the latest signal's
+publication time (when we heard), so the historical backlog and backdated
+backfill never alert; and the event's `startedAt` (when it began), so a fresh
+post about a months-old incident does not either. An event with no resolvable
+onset passes the second bound — for a breaking-news feed that is the normal
+case — and is held only by the first (default 48; 0 disables both).
 Admin/pipeline only.<div class="field-args"><span class="arg"><code>first: Int</code></span><span class="arg"><code>minSeverity: Int</code></span><span class="arg"><code>maxAgeHours: Int</code></span></div></td>
   </tr><tr>
     <td><code>eventsByLocation</code></td>
@@ -7259,11 +7263,15 @@ under, e.g. `0.3.0`.</td>
   </tr><tr>
     <td><code>firstSignalCreatedAt</code></td>
     <td><code>DateTime!</code></td>
-    <td>—</td>
+    <td>When the event's EARLIEST member signal was published. A collection
+time, not a real-world one — see `startedAt` for when the event began.</td>
   </tr><tr>
     <td><code>lastSignalCreatedAt</code></td>
     <td><code>DateTime!</code></td>
-    <td>—</td>
+    <td>When the event's LATEST member signal was published — so, when we last
+heard about it. A collection time despite the name: the pipeline writes it
+from the signal's publication time, and it only ever moves forward. Not when
+anything happened; `startedAt` is that.</td>
   </tr><tr>
     <td><code>startedAt</code></td>
     <td><code>DateTime</code></td>
