@@ -72,25 +72,56 @@ function contextWith(
   }>,
 ) {
   const queueCreateMany = vi.fn(async ({ data }: { data: unknown[] }) => ({ count: data.length }));
+  /** Writes recorded while inside the $transaction callback. */
+  const inTransaction: string[] = [];
+  let depth = 0;
+  const note = (name: string) => {
+    if (depth > 0) inTransaction.push(name);
+  };
   const client: Record<string, unknown> = {
-    $transaction: (fn: (tx: unknown) => unknown) => fn(client),
+    $transaction: async (fn: (tx: unknown) => unknown) => {
+      depth += 1;
+      try {
+        return await fn(client);
+      } finally {
+        depth -= 1;
+      }
+    },
     decisionRecords: { create: vi.fn().mockResolvedValue({ id: "dr1" }) },
     disasterTypes: { count: vi.fn().mockResolvedValue(1) },
     webhookSubscription: { findMany: vi.fn().mockResolvedValue([]) },
     events: { findUnique: vi.fn().mockResolvedValue(EVENT) },
     alerts: {
       findFirst: vi.fn().mockResolvedValue(null),
-      create: vi.fn().mockResolvedValue({ id: "al-1", status: "published", createdAt: new Date() }),
+      create: vi.fn(async () => {
+        note("alerts.create");
+        return { id: "al-1", status: "published", createdAt: new Date() };
+      }),
       update: vi.fn().mockResolvedValue({ id: "al-1" }),
     },
     locations: { findMany: vi.fn().mockResolvedValue([{ id: "l1", name: "Blue Nile", level: 1, population: null, ancestorIds: [] }]) },
     userAlertSubscriptions: {
       findMany: vi.fn().mockResolvedValue(subscriberIds.map((userId) => ({ userId }))),
     },
-    userAlerts: { createMany: vi.fn(async () => ({ count: subscriberIds.length })) },
-    notifications: { createMany: vi.fn(async () => ({ count: subscriberIds.length })) },
+    userAlerts: {
+      createMany: vi.fn(async () => {
+        note("userAlerts.createMany");
+        return { count: subscriberIds.length };
+      }),
+    },
+    notifications: {
+      createMany: vi.fn(async () => {
+        note("notifications.createMany");
+        return { count: subscriberIds.length };
+      }),
+    },
     user: { findMany: vi.fn(async () => users) },
-    alertEmailQueue: { createMany: queueCreateMany },
+    alertEmailQueue: {
+      createMany: vi.fn(async (args: { data: unknown[] }) => {
+        note("alertEmailQueue.createMany");
+        return queueCreateMany(args);
+      }),
+    },
   };
   const ctx = {
     prisma: client as Context["prisma"],
@@ -98,7 +129,7 @@ function contextWith(
     session: null,
     authMethod: "session",
   } as Context;
-  return { ctx, queueCreateMany, client };
+  return { ctx, queueCreateMany, client, inTransaction };
 }
 
 beforeEach(() => {
@@ -156,30 +187,29 @@ describe("createAlert — alert email is queued, never sent", () => {
     expect(queueCreateMany).not.toHaveBeenCalled();
   });
 
-  it("lets a retry repair a fan-out that never happened", async () => {
-    // The alert committed but its fan-out failed, so `fannedOutAt` is null and
-    // no email was queued. Keyed on the alert row alone the retry returned
-    // early and that email was lost for good.
-    const { ctx, queueCreateMany, client } = contextWith(
+  it("writes the alert and its whole fan-out in ONE transaction", async () => {
+    // The invariant that replaced every attempt at detecting a half-done
+    // fan-out after the fact: an alert cannot exist without its inbox rows,
+    // notifications and queued email, because they commit together.
+    const { ctx, client, inTransaction } = contextWith(
       ["u-1"],
       [{ id: "u-1", name: "Ana", email: "ana@example.test", language: "en", emailNotification: true }],
     );
-    (client.alerts as { findFirst: ReturnType<typeof vi.fn> }).findFirst.mockResolvedValue({
-      id: "al-1",
-      status: "published",
-      createdAt: new Date(),
-    });
 
     await createAlert(null, { input: { eventId: "e1", status: "published" as never } }, ctx);
 
-    expect(queueCreateMany).toHaveBeenCalledWith({
-      data: [{ userId: "u-1", alertId: "al-1" }],
-      skipDuplicates: true,
-    });
+    expect((client.alerts as { create: ReturnType<typeof vi.fn> }).create).toHaveBeenCalled();
+    // Every write recorded while inside the $transaction callback.
+    expect(inTransaction).toEqual(
+      expect.arrayContaining(["alerts.create", "userAlerts.createMany", "notifications.createMany", "alertEmailQueue.createMany"]),
+    );
   });
 
-  it("does NOT re-fan-out a retry whose original create already completed", async () => {
-    const { ctx, queueCreateMany, client } = contextWith(
+  it("never fans out for an alert that already exists", async () => {
+    // The original idempotency rule, restored. Subscribers were told on the
+    // first create; a retry must not repeat the notification, the queued email
+    // or the webhook dispatch.
+    const { ctx, client, queueCreateMany } = contextWith(
       ["u-1"],
       [{ id: "u-1", name: "Ana", email: "ana@example.test", language: "en", emailNotification: true }],
     );
@@ -187,56 +217,35 @@ describe("createAlert — alert email is queued, never sent", () => {
       id: "al-1",
       status: "published",
       createdAt: new Date(),
-    });
-    (client.alerts as { findFirst: ReturnType<typeof vi.fn> }).findFirst.mockResolvedValue({
-      id: "al-1",
-      status: "published",
-      createdAt: new Date(),
-      fannedOutAt: new Date(),
     });
 
     await createAlert(null, { input: { eventId: "e1", status: "published" as never } }, ctx);
 
     expect(queueCreateMany).not.toHaveBeenCalled();
+    expect((client.notifications as { createMany: ReturnType<typeof vi.fn> }).createMany).not.toHaveBeenCalled();
+    // And no webhook dispatch: the subscription lookup is never reached, so a
+    // subscriber gets one `alert.created` rather than one per retry.
+    expect((client.webhookSubscription as { findMany: ReturnType<typeof vi.fn> }).findMany).not.toHaveBeenCalled();
   });
 
-  it("does not re-dispatch webhooks for an alert that matched no inbox subscriber", async () => {
-    // The regression this marker exists for: an alert with webhook subscribers
-    // but no immediate inbox subscribers legitimately has no inbox rows, so a
-    // gate keyed on those rows let every retry run the fan-out again and
-    // dispatch the same `alert.created` message. Keyed on `fannedOutAt` the
-    // retry returns early.
-    const { ctx, client } = contextWith([], []);
-    (client.alerts as { findFirst: ReturnType<typeof vi.fn> }).findFirst.mockResolvedValue({
+  it("does not queue email for a draft alert", async () => {
+    // Only published alerts notify; the plan is not even computed otherwise.
+    const { ctx, queueCreateMany, client } = contextWith(
+      ["u-1"],
+      [{ id: "u-1", name: "Ana", email: "ana@example.test", language: "en", emailNotification: true }],
+    );
+    (client.alerts as { create: ReturnType<typeof vi.fn> }).create.mockResolvedValue({
       id: "al-1",
-      status: "published",
+      status: "draft",
       createdAt: new Date(),
-      fannedOutAt: new Date(),
     });
 
-    await createAlert(null, { input: { eventId: "e1", status: "published" as never } }, ctx);
+    await createAlert(null, { input: { eventId: "e1" } }, ctx);
 
-    // Early return ⇒ the webhook subscription lookup is never reached.
-    expect(
-      (client.webhookSubscription as { findMany: ReturnType<typeof vi.fn> }).findMany,
-    ).not.toHaveBeenCalled();
+    expect(queueCreateMany).not.toHaveBeenCalled();
+    expect((client.userAlertSubscriptions as { findMany: ReturnType<typeof vi.fn> }).findMany).not.toHaveBeenCalled();
   });
 
-  it("marks an alert fanned out even when nobody matched, so retries stop", async () => {
-    // No subscribers at all: there is no fan-out transaction to carry the
-    // marker, so the resolver has to write it on its own or the alert stays
-    // forever "unfanned" and every retry re-dispatches its webhooks.
-    const { ctx, client } = contextWith([], []);
-
-    await createAlert(null, { input: { eventId: "e1", status: "published" as never } }, ctx);
-
-    expect((client.alerts as { update: ReturnType<typeof vi.fn> }).update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "al-1" },
-        data: expect.objectContaining({ fannedOutAt: expect.any(Date) }),
-      }),
-    );
-  });
 
   it("still writes the in-app inbox rows, which stay immediate", async () => {
     const { ctx, client } = contextWith(

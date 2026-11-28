@@ -429,7 +429,7 @@ describe("Mutation.createAlert", () => {
 
   it("is idempotent: returns the existing alert and skips fan-out + activity log when status matches", async () => {
     const event = { id: "e1", types: ["displacement"], severity: 5, originId: "l1", destinationId: null, locationId: null };
-    const existing = { id: 7, status: "draft", eventId: "e1", fannedOutAt: new Date() };
+    const existing = { id: 7, status: "draft", eventId: "e1" };
     const create = vi.fn();
     const update = vi.fn();
     const subFind = vi.fn();
@@ -442,7 +442,6 @@ describe("Mutation.createAlert", () => {
       },
       // present so an accidental fan-out would be observable
       userAlertSubscriptions: { findMany: subFind },
-      // `fannedOutAt` on the existing alert is what makes this retry a no-op.
       ...wideOpenAnalystScope(),
     });
 
@@ -457,7 +456,7 @@ describe("Mutation.createAlert", () => {
 
   it("updates the existing alert's status when the caller requests a different one, then skips fan-out", async () => {
     const event = { id: "e1", types: ["displacement"], severity: 5, originId: "l1", destinationId: null, locationId: null };
-    const existing = { id: 7, status: "draft", eventId: "e1", fannedOutAt: new Date() };
+    const existing = { id: 7, status: "draft", eventId: "e1" };
     const updated = { id: 7, status: "active" };
     const update = vi.fn().mockResolvedValue(updated);
     const subFind = vi.fn();
