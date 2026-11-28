@@ -404,7 +404,7 @@ describe("Mutation.createAlert", () => {
     const subFindMany = vi.fn().mockResolvedValue([]); // no subscribers → short path after lookup
     const ctx = buildContext(ADMIN, {
       events: { findUnique: vi.fn().mockResolvedValue(event) },
-      alerts: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: 3, status: "published" }) },
+      alerts: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: 3, status: "published" }), update: vi.fn().mockResolvedValue({ id: 3 }) },
       locations: { findMany: vi.fn().mockResolvedValue([{ id: "l1", ancestorIds: [] }]) },
       userAlertSubscriptions: { findMany: subFindMany },
     });
@@ -419,7 +419,7 @@ describe("Mutation.createAlert", () => {
     const subFindMany = vi.fn().mockResolvedValue([]);
     const ctx = buildContext(ADMIN, {
       events: { findUnique: vi.fn().mockResolvedValue(event) },
-      alerts: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: 4, status: "published" }) },
+      alerts: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: 4, status: "published" }), update: vi.fn().mockResolvedValue({ id: 4 }) },
       locations: { findMany: vi.fn().mockResolvedValue([{ id: "l1", ancestorIds: [] }]) },
       userAlertSubscriptions: { findMany: subFindMany },
     });
@@ -467,6 +467,7 @@ describe("Mutation.createAlert", () => {
         update,
       },
       userAlertSubscriptions: { findMany: subFind },
+
       ...wideOpenAnalystScope(),
     });
 
