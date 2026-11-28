@@ -773,9 +773,18 @@ export const eventResolvers = {
             // null clears the end date; omitted leaves it untouched.
             validTo:
               input.validTo === null ? null : input.validTo ? new Date(input.validTo) : undefined,
-            startedAt: input.startedAt ? new Date(input.startedAt) : undefined,
-            // null clears; omitted leaves untouched. Same for the accuracy +
-            // magnitude fields — pass null through so a correction can clear them.
+            // null clears; omitted leaves untouched. Same for the end date, the
+            // accuracy + magnitude fields — pass null through so a correction
+            // can clear them.
+            //
+            // `startedAt` used to coerce any falsy value to `undefined`, which
+            // Prisma omits, so a caller could not clear an onset at all: the
+            // write looked like it worked and left the column as it was. That
+            // matters since the alert gate reads `startedAt` and suppresses an
+            // event whose onset is older than the bound — an invented onset the
+            // pipeline later rejects would otherwise keep a recent event from
+            // ever alerting (clear #1732).
+            startedAt: dateOrKeep(input.startedAt),
             endedAt: dateOrKeep(input.endedAt),
             startedAtAccuracy: input.startedAtAccuracy,
             endedAtAccuracy: input.endedAtAccuracy,
@@ -801,7 +810,11 @@ export const eventResolvers = {
         if (byPipeline) {
           await writeEventFacts(tx, id, input, {
             // The same tests as the update above: what it writes, it sets.
-            startedAt: !!input.startedAt,
+            // `!== undefined`, not truthiness: an explicit null CLEARS the
+            // onset, and the facts log carries the previous value forward when
+            // this flag is false — so a clear recorded as "not set" would log
+            // an onset the event no longer has.
+            startedAt: input.startedAt !== undefined,
             startedAtAccuracy: input.startedAtAccuracy !== undefined,
             // The first Signal date only moves earlier, so the call sets it when it moves it.
             firstSignalCreatedAt: !!input.firstSignalCreatedAt && row.firstSignalCreatedAt < existing.firstSignalCreatedAt,

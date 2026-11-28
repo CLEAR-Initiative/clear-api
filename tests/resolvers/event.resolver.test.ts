@@ -625,6 +625,36 @@ describe("Mutation.updateEvent", () => {
     expect(update.mock.calls[1][0].data.validTo).toBeUndefined();
   });
 
+  it("clears startedAt on an explicit null, and leaves it alone when absent", async () => {
+    // It used to coerce any falsy value to `undefined`, which Prisma omits —
+    // so an onset could not be cleared at all and the write silently did
+    // nothing. The alert gate reads `startedAt`, so an invented onset the
+    // pipeline later rejects would keep a recent event from ever alerting
+    // (clear #1732).
+    const update = vi.fn().mockResolvedValue({ id: "e1" });
+    const ctx = buildContext(ADMIN, {
+      events: { findUnique: vi.fn().mockResolvedValue({ id: "e1" }), update, updateMany: vi.fn() },
+    });
+
+    await updateEvent(null, { id: "e1", input: { startedAt: null } }, ctx);
+    expect(update.mock.calls[0][0].data.startedAt).toBeNull();
+
+    await updateEvent(null, { id: "e1", input: { title: "New" } }, ctx);
+    expect(update.mock.calls[1][0].data.startedAt).toBeUndefined();
+  });
+
+  it("sets a startedAt it is given", async () => {
+    const update = vi.fn().mockResolvedValue({ id: "e1" });
+    const ctx = buildContext(ADMIN, {
+      events: { findUnique: vi.fn().mockResolvedValue({ id: "e1" }), update, updateMany: vi.fn() },
+    });
+    const onset = "2026-05-01T00:00:00.000Z";
+
+    await updateEvent(null, { id: "e1", input: { startedAt: onset } }, ctx);
+
+    expect(update.mock.calls[0][0].data.startedAt).toEqual(new Date(onset));
+  });
+
   it("widens the signal-time bounds with conditional updateMany, never in the main update", async () => {
     const update = vi.fn().mockResolvedValue({ id: "e1" });
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
