@@ -300,18 +300,35 @@ export const eventResolvers = {
       requireRole(context, ["admin", "pipeline"]);
       const take = Math.min(Math.max(args.first ?? 100, 1), 500);
       const minSeverity = args.minSeverity ?? 4;
-      // Age bound on the LATEST signal's real-world time: only events that are
-      // recently active surface for alerting. This keeps the historical backlog
-      // and backdated backfill (e.g. weeks-old ACLED events replayed on ingest)
-      // out — such signals are grouped into their event but must NOT alert. 0
-      // disables the bound. Default 48h.
+      // Two age bounds, both at `maxAgeHours` (default 48h, 0 disables both).
+      //
+      //   1. `lastSignalCreatedAt` — the newest member signal's `publishedAt`,
+      //      despite the column's name (the pipeline writes it from the
+      //      signal's publication time). This is when we HEARD, and it keeps
+      //      the historical backlog and backdated backfill out: weeks-old
+      //      ACLED events replayed on ingest are grouped into their event but
+      //      must not alert.
+      //
+      //   2. `startedAt` — when the event actually BEGAN, when that is known.
+      //      Heard-recently is not the same as happened-recently, and alerting
+      //      on the first alone sent subscribers mail about incidents days or
+      //      months old: of 48 alerts raised in one run, 24 had an onset older
+      //      than 48h and one had an onset 424 days old, because a fresh post
+      //      about an old incident looks exactly like breaking news to bound 1
+      //      (clear #1732).
+      //
+      // A NULL onset passes. That is deliberate, not a loophole: for a
+      // breaking-news feed an unresolvable onset is the normal case — "drone
+      // strike on Ad-Damazin now" carries no date either — so suppressing
+      // every null-onset event would silence real alerts. Such an event is
+      // still bounded by (1), which is all we know about it.
       const maxAgeHours = args.maxAgeHours ?? 48;
+      const cutoff = new Date(Date.now() - maxAgeHours * 3_600_000);
       const recentOnly =
         maxAgeHours > 0
           ? {
-              lastSignalCreatedAt: {
-                gte: new Date(Date.now() - maxAgeHours * 3_600_000),
-              },
+              lastSignalCreatedAt: { gte: cutoff },
+              OR: [{ startedAt: null }, { startedAt: { gte: cutoff } }],
             }
           : {};
       const include = eventTranslationsInclude(context.locale);
