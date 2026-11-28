@@ -187,8 +187,12 @@ export const queryTypeDef = gql`
     queued), oldest-first by the event's earliest-signal timestamp — the Dagster
     alert-stage queue. \`first\` caps the
     batch (default 100, max 500); \`minSeverity\` floors the severity (default 4);
-    \`maxAgeHours\` bounds staleness on the latest signal's real-world time so the
-    historical backlog / backdated backfill never alerts (default 48; 0 disables).
+    \`maxAgeHours\` bounds staleness TWICE, at the same value: the latest signal's
+    publication time (when we heard), so the historical backlog and backdated
+    backfill never alert; and the event's \`startedAt\` (when it began), so a fresh
+    post about a months-old incident does not either. An event with no resolvable
+    onset passes the second bound — for a breaking-news feed that is the normal
+    case — and is held only by the first (default 48; 0 disables both).
     Admin/pipeline only."""
     eventsPendingAlert(first: Int = 100, minSeverity: Int = 4, maxAgeHours: Int = 48): [Event!]!
 

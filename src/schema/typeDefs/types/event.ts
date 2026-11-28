@@ -21,7 +21,13 @@ export const eventTypeDef = gql`
     validFrom: DateTime!
     """Event end / expiry. Null when no real end is known (not invented)."""
     validTo: DateTime
+    """When the event's EARLIEST member signal was published. A collection
+    time, not a real-world one — see \`startedAt\` for when the event began."""
     firstSignalCreatedAt: DateTime!
+    """When the event's LATEST member signal was published — so, when we last
+    heard about it. A collection time despite the name: the pipeline writes it
+    from the signal's publication time, and it only ever moves forward. Not when
+    anything happened; \`startedAt\` is that."""
     lastSignalCreatedAt: DateTime!
     """When the real-world event actually STARTED (its onset) — parsed from the
     signal text, distinct from \`validFrom\`/\`firstSignalCreatedAt\` (record +
