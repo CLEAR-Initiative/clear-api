@@ -152,6 +152,28 @@ const envSchema = z.object({
    */
   ALERT_EMAIL_CLAIM_TTL_MINUTES: z.coerce.number().int().positive().default(15),
 
+  // Mail-flood alarm (clear #1744). Watches how much email ONE PERSON is
+  // receiving, from any sender, and reports it. Total send volume is
+  // deliberately not measured: a large legitimate Brief is not a problem, and
+  // what hurts is one inbox filling up.
+  /**
+   * More than this many messages to a single address inside the window raises
+   * the alarm. 10 matches the alert-email digest threshold, so a recipient who
+   * should have received a digest instead of individual mail is exactly the
+   * case this catches.
+   */
+  MAIL_FLOOD_ALARM_THRESHOLD: z.coerce.number().int().positive().default(10),
+  /** Rolling window the per-recipient count is measured over. */
+  MAIL_FLOOD_ALARM_WINDOW_MINUTES: z.coerce.number().int().positive().default(60),
+  /** A recipient already alarmed for is not alarmed again until this expires. */
+  MAIL_FLOOD_ALARM_COOLDOWN_MINUTES: z.coerce.number().int().positive().default(60),
+  /**
+   * Most alarms raised per cooldown, however many recipients cross the
+   * threshold. A burst that floods 200 people must not raise 200 alerts; the
+   * rest are counted and reported in the next alarm.
+   */
+  MAIL_FLOOD_ALARM_MAX_PER_COOLDOWN: z.coerce.number().int().positive().default(5),
+
   // SMS provider: "twilio" | "46elks"
   SMS_PROVIDER: z.string().default("twilio"),
   TWILIO_ACCOUNT_SID: z.string().optional(),
