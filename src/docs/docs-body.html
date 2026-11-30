@@ -4279,6 +4279,13 @@ requester. Retained for backward compatibility; its value has no effect.</td>
     <td><code>revision</code></td>
     <td><code>Int!</code></td>
     <td>The revision the caller read; the write applies only if it still matches.</td>
+  </tr><tr>
+    <td><code>relevance</code></td>
+    <td><code>Float</code></td>
+    <td>The signal's relevance (0–1) from the classification this run made.
+Written with the mark, under the same revision check. Absent or null
+leaves the stored value unchanged. A value outside 0–1 refuses the call.
+Read by markSignalsProcessed only; setEventAggregates refuses it.</td>
   </tr></tbody></table><h3 id="type-signalsiteinput"><code>SignalSiteInput</code> <span class="type-badge">input</span></h3><p>One other site to store on a Signal (`setSignalOtherSites`).</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>locationId</code></td>
     <td><code>String!</code></td>
@@ -9905,6 +9912,14 @@ same name). Read it with `sourcePrecision`. Null for other sources.</td>
     <td><code>severity</code></td>
     <td><code>Int</code></td>
     <td>Severity score (1–5). From data source or estimated by pipeline.</td>
+  </tr><tr>
+    <td><code>relevance</code></td>
+    <td><code>Float</code></td>
+    <td>Relevance (0–1): how likely this signal reports a real humanitarian
+event, as the pipeline's classifier scored it when it processed the
+signal. Signals below the pipeline's threshold are not grouped into
+events. Null means not classified (signals processed before it was
+recorded, or never processed), never 0.</td>
   </tr><tr>
     <td><code>casualties</code></td>
     <td><code>Int</code></td>
