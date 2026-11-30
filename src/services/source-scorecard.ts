@@ -211,13 +211,18 @@ export function summariseSourceScorecard(
   return { from: range.from, to: range.to, measuredAt, sources, series };
 }
 
-/** The `data_sources` rows to score: active rows of an automated type, and the rows of the expected feeds. */
+/**
+ * The `data_sources` rows to score: active rows of an automated type, and the
+ * rows of the expected feeds. A report publisher (`organisation`) may share a
+ * feed's name (`resolveDataSource` matches publishers only among themselves),
+ * so it is never taken for the feed.
+ */
 export async function fetchScorecardSources(prisma: PrismaClient): Promise<Array<ScorecardSourceRow & { id: string }>> {
   return prisma.$queryRaw<Array<ScorecardSourceRow & { id: string }>>`
     SELECT ds."id" AS "id", ds."name" AS "source", ds."type" AS "type", ds."is_active" AS "isActive"
     FROM "data_sources" ds
     WHERE (ds."is_active" AND ds."type" IN (${Prisma.join([...AUTOMATED_SOURCE_TYPES])}))
-       OR ds."name" IN (${Prisma.join(Object.keys(EXPECTED_CADENCE_DAYS))})
+       OR (ds."name" IN (${Prisma.join(Object.keys(EXPECTED_CADENCE_DAYS))}) AND ds."type" <> 'organisation')
   `;
 }
 
@@ -241,7 +246,8 @@ export async function fetchScorecardDayCounts(
 
 /**
  * Per listed source (by id): the latest `publishedAt` of an ingested Signal
- * up to `measuredAt`, read one source at a time from the newest down (the
+ * CLEAR had received by `measuredAt` (published and collected by then, so a
+ * late arrival does not change a past scorecard), read one source at a time from the newest down (the
  * `published_at` index), and the lag of the ingested Signals received in the
  * range's whole days, in one pass over the range.
  */
@@ -274,6 +280,7 @@ export async function fetchScorecardStats(
       FROM "signals" s
       WHERE s."source_id" = ds."id"
         AND s."published_at" <= ${measuredAt}
+        AND s."collected_at" <= ${measuredAt}
         AND ${ingestedSignal("s")}
       ORDER BY s."published_at" DESC
       LIMIT 1
