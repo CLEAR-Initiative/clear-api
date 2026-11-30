@@ -2542,11 +2542,35 @@ sits under any of them or under `locationId`. An empty list is no filter.</td>
   </tr><tr>
     <td><code>severityMin</code></td>
     <td><code>Int</code></td>
-    <td>Inclusive lower bound on event severity (1-5).</td>
+    <td>Inclusive lower bound on event severity (1-5). Mutually exclusive with
+`severities`.</td>
   </tr><tr>
     <td><code>severityMax</code></td>
     <td><code>Int</code></td>
-    <td>Inclusive upper bound on event severity (1-5).</td>
+    <td>Inclusive upper bound on event severity (1-5). Mutually exclusive with
+`severities`.</td>
+  </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
   </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
@@ -3468,6 +3492,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>Int</code></td>
     <td>—</td>
   </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
+  </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
     <td>—</td>
@@ -3578,6 +3624,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>severityMax</code></td>
     <td><code>Int</code></td>
     <td>—</td>
+  </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
   </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
@@ -4335,6 +4403,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>severityMax</code></td>
     <td><code>Int</code></td>
     <td>—</td>
+  </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
   </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
