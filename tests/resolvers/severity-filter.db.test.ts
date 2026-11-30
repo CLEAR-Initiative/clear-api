@@ -30,6 +30,12 @@ const ctx = {
   user: { id: "severity-filter-test", role: "member" },
   session: null,
   authMethod: "session",
+  // `signalsPage` calls assertSignalReadable(context.signalScope), which reads
+  // `scope.kind` straight away. The signal-access helpers never default a
+  // missing scope to full — a fail-open default is the bug that feature
+  // prevents — so a fake context has to state it or the resolver throws before
+  // the filter is reached.
+  signalScope: { kind: "full" },
 } as unknown as Context;
 
 const RUN = `sev-filter-${Date.now()}`;
@@ -63,7 +69,11 @@ async function statsSeverities(extra: Record<string, unknown>): Promise<number[]
   );
   const out: number[] = [];
   for (const b of res.buckets as Array<{ key: string; count: number }>) {
-    for (let i = 0; i < b.count; i++) out.push(Number(b.key));
+    // A null severity comes back as the literal "(unknown)" bucket, not as a
+    // number — `Number(b.key)` on it would be NaN and silently compare equal
+    // to nothing. Mapped to 0 here, the same stand-in `eventSeverities` uses.
+    const severity = b.key === "(unknown)" ? 0 : Number(b.key);
+    for (let i = 0; i < b.count; i++) out.push(severity);
   }
   return out.sort((a, b) => a - b);
 }
@@ -135,6 +145,12 @@ describeIfDb("severity list filter against the real schema", () => {
         0, 5,
       ]);
       expect(await statsTotal({ severities: [5], includeUnknownSeverity: true })).toBe(2);
+      // And through the GROUPED path, which is the raw SQL. `statsTotal` uses
+      // groupBy: "none", which is Prisma — so without this the null-inclusive
+      // SQL branch had no coverage at all and a SQL-only mistake would pass.
+      expect(await statsSeverities({ severities: [5], includeUnknownSeverity: true })).toEqual([
+        0, 5,
+      ]);
     });
 
     it("selecting every severity still excludes unknown", async () => {
@@ -146,6 +162,7 @@ describeIfDb("severity list filter against the real schema", () => {
 
     it("treats an empty list as no filter", async () => {
       expect(await eventSeverities({ severities: [] })).toEqual([0, 1, 2, 3, 4, 5]);
+      expect(await statsSeverities({ severities: [] })).toEqual([0, 1, 2, 3, 4, 5]);
     });
   });
 
@@ -156,6 +173,9 @@ describeIfDb("severity list filter against the real schema", () => {
       expect(await eventSeverities({ severityMin: 4 })).toEqual([0, 4, 5]);
       expect(await eventSeverities({ severityMin: 2, severityMax: 3 })).toEqual([0, 2, 3]);
       expect(await statsTotal({ severityMin: 4 })).toBe(3);
+      // The grouped (raw SQL) path agrees, including on the unknown row.
+      expect(await statsSeverities({ severityMin: 4 })).toEqual([0, 4, 5]);
+      expect(await statsSeverities({ severityMin: 2, severityMax: 3 })).toEqual([0, 2, 3]);
     });
 
     it("can be made strict", async () => {
@@ -163,6 +183,9 @@ describeIfDb("severity list filter against the real schema", () => {
         4, 5,
       ]);
       expect(await statsTotal({ severityMin: 4, includeUnknownSeverity: false })).toBe(2);
+      expect(await statsSeverities({ severityMin: 4, includeUnknownSeverity: false })).toEqual([
+        4, 5,
+      ]);
     });
   });
 
