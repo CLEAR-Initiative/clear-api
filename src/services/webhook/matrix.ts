@@ -200,6 +200,62 @@ export function formatGlitchtipAlert(
   return { body: textLines.join("\n"), formattedBody: htmlParts.join("<br/>") };
 }
 
+/** Cap on the rows listed in one OpenObserve message. */
+const MAX_ROWS = 20;
+
+/** One OpenObserve row as text: a row template renders to a string; a row
+ *  sent as an object (no row template) shows its values. */
+function rowText(row: unknown): string | null {
+  if (row && typeof row === "object") {
+    const values = Object.values(row as Record<string, unknown>)
+      .map(str)
+      .filter((v): v is string => v !== null);
+    return values.length > 0 ? values.join(" ") : null;
+  }
+  return str(row);
+}
+
+/**
+ * Turn an OpenObserve alert into a Matrix message. The body is the one the
+ * clear-infra alert template sends (`alerts/` there):
+ *
+ *   { alert: "{alert_name}", rows: "{rows}", description: "{alert_description}",
+ *     link: "<dashboard URL>" }
+ *
+ * OpenObserve replaces `"{rows}"` with an array of the rows that matched,
+ * each rendered by the alert's row template (for a per-source alert, the
+ * source). Tolerant of missing pieces, like the GlitchTip formatter.
+ */
+export function formatOpenObserveAlert(payload: unknown): MatrixMessage {
+  const p = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+  const name = truncate(str(p.alert) ?? "Untitled alert", MAX_TITLE);
+
+  const rawRows: unknown[] = Array.isArray(p.rows) ? p.rows : p.rows === undefined ? [] : [p.rows];
+  const rows = rawRows.map(rowText).filter((r): r is string => r !== null);
+  const shownRows = rows.slice(0, MAX_ROWS);
+  const more = rows.length - shownRows.length;
+  const rowsText = shownRows.length
+    ? truncate(shownRows.join(", ") + (more > 0 ? ` and ${more} more` : ""), MAX_TEXT)
+    : null;
+
+  const detail = str(p.description);
+  const link = safeUrl(p.link);
+
+  const head = rowsText ? `${name}: ${rowsText}` : name;
+  const textLines = [`🚨 Monitoring alert: ${head}`];
+  if (detail) textLines.push(truncate(detail, MAX_TEXT));
+  if (link) textLines.push(link);
+
+  const htmlHead = rowsText
+    ? `${escapeHtml(name)}: <code>${escapeHtml(rowsText)}</code>`
+    : escapeHtml(name);
+  const htmlParts = [`🚨 <strong>Monitoring alert:</strong> ${htmlHead}`];
+  if (detail) htmlParts.push(`<em>${escapeHtml(truncate(detail, MAX_TEXT))}</em>`);
+  if (link) htmlParts.push(`<a href="${escapeHtml(link)}">Open in OpenObserve</a>`);
+
+  return { body: textLines.join("\n"), formattedBody: htmlParts.join("<br/>") };
+}
+
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 const REQUEST_TIMEOUT_MS = 10_000;

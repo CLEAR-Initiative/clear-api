@@ -285,7 +285,9 @@ const envSchema = z.object({
    *  Rule webhook URL to include the new token. Empty value disables
    *  the endpoint (returns 503) — used in tests + local dev when the
    *  admin hasn't provisioned a token yet. Keep this ≥ 32 hex chars
-   *  when set (`openssl rand -hex 32`). */
+   *  when set (`openssl rand -hex 32`). Also the `X-Webhook-Token` header
+   *  of POST /webhooks/openobserve (OpenObserve alerts): after a rotation,
+   *  re-run clear-infra's `scripts/import_alerts.sh` too. */
   GLITCHTIP_WEBHOOK_TOKEN: z.string().default(""),
   /** Matrix room for GlitchTip alerts. All three must be set to post;
    *  otherwise posting is off. The room must be unencrypted and the bot
