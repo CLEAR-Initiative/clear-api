@@ -636,6 +636,16 @@ range (default: the last 12 ISO weeks), optionally one location and some
 sources. Counts only. Admin only. Refuses an inverted range or one over
 364 days with BAD_USER_INPUT. See `LocationPrecisionMetrics` and ADR-0012.<div class="field-args"><span class="arg"><code>input: LocationPrecisionMetricsInput</code></span></div></td>
   </tr><tr>
+    <td><code>sourceScorecard</code></td>
+    <td><code>SourceScorecard!</code></td>
+    <td>Source scorecard v1 (#1615): per data source, over a range of UTC
+days (default: the last 30), the ingested Signals per day, the days with
+none, freshness against the expected cadence (a source with none is
+listed as `NO_CADENCE_SET`) and the ingest lag (median, p90).
+Read-only, counts only. Admin and the pipeline's service role (which
+exports it to the operations dashboard). Refuses an inverted range or
+one over 92 days with BAD_USER_INPUT. See `SourceScorecard`.<div class="field-args"><span class="arg"><code>input: SourceScorecardInput</code></span></div></td>
+  </tr><tr>
     <td><code>agentMetrics</code></td>
     <td><code>AgentMetrics!</code></td>
     <td>CLEAR Agent usage: cost, latency, turns, Conversations, users, tool
@@ -2384,7 +2394,7 @@ state than the point its source sent.</td></tr></tbody></table><h3 id="type-sign
 work only; see `retracted`). NEW = awaiting first grouping; PROCESSED =
 classify→group→alert done; FAILED = terminal failure; NEEDS_RECOMPUTE =
 grouped, then changed (content revision or retraction flip), so its events
-must be re-aggregated from their live members.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NEW</code></td><td>—</td></tr><tr><td><code>PROCESSED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>NEEDS_RECOMPUTE</code></td><td>—</td></tr></tbody></table><h3 id="type-statsgroupby"><code>StatsGroupBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>none</code></td><td>Single bucket — just `total`. Use this for &quot;how many X&quot; queries.</td></tr><tr><td><code>type</code></td><td>Group by event/signal type (event.types[] is unnested; signals use
+must be re-aggregated from their live members.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NEW</code></td><td>—</td></tr><tr><td><code>PROCESSED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>NEEDS_RECOMPUTE</code></td><td>—</td></tr></tbody></table><h3 id="type-sourcescorecardstatus"><code>SourceScorecardStatus</code> <span class="type-badge">enum</span></h3><p>How a source stands on the last measured day of the range.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NEVER_SEEN</code></td><td>No ingested Signal from this source, ever (up to the measuring instant).</td></tr><tr><td><code>NO_CADENCE_SET</code></td><td>The source delivers but has no expected cadence, so it cannot be late. Add it to the expected list to judge it.</td></tr><tr><td><code>ON_SCHEDULE</code></td><td>Within its cadence on the last measured day, as `SOURCES_ON_SCHEDULE` judges it.</td></tr><tr><td><code>LATE</code></td><td>Outside its cadence on the last measured day.</td></tr></tbody></table><h3 id="type-statsgroupby"><code>StatsGroupBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>none</code></td><td>Single bucket — just `total`. Use this for &quot;how many X&quot; queries.</td></tr><tr><td><code>type</code></td><td>Group by event/signal type (event.types[] is unnested; signals use
 their source name as the type proxy).</td></tr><tr><td><code>severity</code></td><td>Group by integer severity (1-5).</td></tr><tr><td><code>day</code></td><td>Group by day / week / month of the entity's primary timestamp.
 Buckets are returned with ISO-8601 keys (`YYYY-MM-DD`, `YYYY-Www`,
 `YYYY-MM`).</td></tr><tr><td><code>week</code></td><td>—</td></tr><tr><td><code>month</code></td><td>—</td></tr></tbody></table><h3 id="type-taskorigin"><code>TaskOrigin</code> <span class="type-badge">enum</span></h3><p>Who asked for the Task: a signed-in user, an automatic rule, or an
@@ -4330,6 +4340,14 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>includeDummy</code></td>
     <td><code>Boolean</code></td>
     <td>—</td>
+  </tr></tbody></table><h3 id="type-sourcescorecardinput"><code>SourceScorecardInput</code> <span class="type-badge">input</span></h3><p>The range of UTC days to score data sources over. Every field is optional.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>from</code></td>
+    <td><code>DateTime</code></td>
+    <td>Start of the range, inclusive. Defaults to 00:00 UTC of the day 29 days before `to`'s day, so the default range is 30 days.</td>
+  </tr><tr>
+    <td><code>to</code></td>
+    <td><code>DateTime</code></td>
+    <td>End of the range, inclusive. Defaults to now. The range spans at most 92 UTC days.</td>
   </tr></tbody></table><h3 id="type-submitsignallocationchallengeinput"><code>SubmitSignalLocationChallengeInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>signalId</code></td>
     <td><code>String!</code></td>
@@ -10187,6 +10205,113 @@ regeneration superseded it.</td>
     <td><code>String!</code></td>
     <td>Bumped when the output taxonomy OR the prompt set changes.
 Different-version rows never mix on trend views.</td>
+  </tr></tbody></table><h3 id="type-sourcescorecard"><code>SourceScorecard</code> <span class="type-badge">object</span></h3><p>Source scorecard v1: whether each data feed arrives, and on time, read from
+the ingested Signals already stored (ingested means brought in by a
+pipeline, not filed by hand, not retracted, not dummy). Volume and days
+with no Signal count Signals by `collectedAt` (when CLEAR received them),
+per UTC day; a day is measured once it has ended. Freshness runs from the
+latest `publishedAt` to `measuredAt`. Ingest lag is `collectedAt` minus
+`publishedAt` of the Signals received in the range. Schedule reuses source
+health (ADR-0017): same cadences, same judgement, so `onScheduleDays`
+equals `SOURCES_ON_SCHEDULE` for the same range and source. Counts only.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>from</code></td>
+    <td><code>DateTime!</code></td>
+    <td>Start of the range scored.</td>
+  </tr><tr>
+    <td><code>to</code></td>
+    <td><code>DateTime!</code></td>
+    <td>End of the range scored.</td>
+  </tr><tr>
+    <td><code>measuredAt</code></td>
+    <td><code>DateTime!</code></td>
+    <td>The instant freshness is measured at: `to`, or now if sooner.</td>
+  </tr><tr>
+    <td><code>sources</code></td>
+    <td><code>[SourceScorecardSource!]!</code></td>
+    <td>One row per source: every expected feed, even one with no row, and every
+active row of an automated type (api, email, news, webhook). Human-entry
+sources are left out: their Signals are not ingested ones. Expected feeds
+first, in expected-list order, then the others by name.</td>
+  </tr><tr>
+    <td><code>series</code></td>
+    <td><code>[SourceScorecardDay!]!</code></td>
+    <td>Each source of `sources` per measured day, zero-filled, in `sources` order then ascending.</td>
+  </tr></tbody></table><h3 id="type-sourcescorecardday"><code>SourceScorecardDay</code> <span class="type-badge">object</span></h3><p>One source on one measured UTC day.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>source</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>day</code></td>
+    <td><code>DateTime!</code></td>
+    <td>00:00 UTC of the day.</td>
+  </tr><tr>
+    <td><code>signals</code></td>
+    <td><code>Int!</code></td>
+    <td>Ingested Signals received that day.</td>
+  </tr><tr>
+    <td><code>onSchedule</code></td>
+    <td><code>Boolean</code></td>
+    <td>Within its cadence that day; null when no cadence is set.</td>
+  </tr></tbody></table><h3 id="type-sourcescorecardsource"><code>SourceScorecardSource</code> <span class="type-badge">object</span></h3><p>One data source's scorecard over the range.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>source</code></td>
+    <td><code>String!</code></td>
+    <td>`DataSource.name`, e.g. `acled`.</td>
+  </tr><tr>
+    <td><code>registered</code></td>
+    <td><code>Boolean!</code></td>
+    <td>False for an expected feed that has no data source row: its Signals cannot be stored.</td>
+  </tr><tr>
+    <td><code>type</code></td>
+    <td><code>String</code></td>
+    <td>`DataSource.type`; null when not registered.</td>
+  </tr><tr>
+    <td><code>isActive</code></td>
+    <td><code>Boolean</code></td>
+    <td>`DataSource.isActive`; null when not registered.</td>
+  </tr><tr>
+    <td><code>status</code></td>
+    <td><code>SourceScorecardStatus!</code></td>
+    <td>How the source stands on the last measured day.</td>
+  </tr><tr>
+    <td><code>cadenceDays</code></td>
+    <td><code>Int</code></td>
+    <td>The most days that may pass between two deliveries; null = no cadence set.</td>
+  </tr><tr>
+    <td><code>signals</code></td>
+    <td><code>Int!</code></td>
+    <td>Ingested Signals received on the measured days.</td>
+  </tr><tr>
+    <td><code>daysMeasured</code></td>
+    <td><code>Int!</code></td>
+    <td>Days of the range that have ended.</td>
+  </tr><tr>
+    <td><code>daysWithoutSignal</code></td>
+    <td><code>Int!</code></td>
+    <td>Measured days with no ingested Signal.</td>
+  </tr><tr>
+    <td><code>onScheduleDays</code></td>
+    <td><code>Int</code></td>
+    <td>Measured days on which the source was within its cadence; null when no cadence is set.</td>
+  </tr><tr>
+    <td><code>lastPublishedAt</code></td>
+    <td><code>DateTime</code></td>
+    <td>The latest `publishedAt` of an ingested Signal up to `measuredAt`; null when never seen.</td>
+  </tr><tr>
+    <td><code>freshnessSeconds</code></td>
+    <td><code>Float</code></td>
+    <td>Seconds from `lastPublishedAt` to `measuredAt`; null when never seen.</td>
+  </tr><tr>
+    <td><code>ingestLagMedianSeconds</code></td>
+    <td><code>Float</code></td>
+    <td>Median of `collectedAt` minus `publishedAt`, in seconds, over the Signals received in the range; null when none.</td>
+  </tr><tr>
+    <td><code>ingestLagP90Seconds</code></td>
+    <td><code>Float</code></td>
+    <td>90th percentile of the same lag, in seconds; null when none.</td>
+  </tr><tr>
+    <td><code>negativeLagSignals</code></td>
+    <td><code>Int!</code></td>
+    <td>Signals received in the range whose `publishedAt` is after their `collectedAt` (a clock or date-parsing issue).</td>
   </tr></tbody></table><h3 id="type-statsbucket"><code>StatsBucket</code> <span class="type-badge">object</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>key</code></td>
     <td><code>String!</code></td>
