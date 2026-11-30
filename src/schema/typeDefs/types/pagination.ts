@@ -82,10 +82,30 @@ export const paginationTypeDef = gql`
     """Glide codes — alert event must contain at least one of these in its
     \`types\` array. Case-sensitive."""
     eventTypes: [String!]
-    """Inclusive lower bound on event severity (1-5)."""
+    """Inclusive lower bound on event severity (1-5). Mutually exclusive with
+    \`severities\`."""
     severityMin: Int
-    """Inclusive upper bound on event severity (1-5)."""
+    """Inclusive upper bound on event severity (1-5). Mutually exclusive with
+    \`severities\`."""
     severityMax: Int
+    """Exact severities to match (1-5), e.g. [1, 5] for "only the mildest and
+    the most severe". Mutually exclusive with \`severityMin\`/\`severityMax\` —
+    passing a range AND a list is rejected rather than resolved by precedence.
+    An empty list is no filter.
+
+    Unlike a range, a list is LITERAL: it returns those severities and nothing
+    else, so unknown-severity rows are excluded unless
+    \`includeUnknownSeverity\` says otherwise."""
+    severities: [Int!]
+    """Whether rows whose severity is unknown (null) are included.
+
+    Defaults to the behaviour of whichever filter is in use: **true** with a
+    range, because asking for 3-5 is not a claim that the unknown ones fall
+    outside it (and every existing caller relies on this); **false** with a
+    list, because naming severity 4 and 5 should return severity 4 and 5. Set
+    it explicitly for a strict range or a list that also surfaces unknowns.
+    Without a severity filter it has no effect."""
+    includeUnknownSeverity: Boolean
     """Filter on event.firstSignalCreatedAt — inclusive."""
     from: DateTime
     """Filter on event.firstSignalCreatedAt — inclusive."""
@@ -107,6 +127,24 @@ export const paginationTypeDef = gql`
     eventTypes: [String!]
     severityMin: Int
     severityMax: Int
+    """Exact severities to match (1-5), e.g. [1, 5] for "only the mildest and
+    the most severe". Mutually exclusive with \`severityMin\`/\`severityMax\` —
+    passing a range AND a list is rejected rather than resolved by precedence.
+    An empty list is no filter.
+
+    Unlike a range, a list is LITERAL: it returns those severities and nothing
+    else, so unknown-severity rows are excluded unless
+    \`includeUnknownSeverity\` says otherwise."""
+    severities: [Int!]
+    """Whether rows whose severity is unknown (null) are included.
+
+    Defaults to the behaviour of whichever filter is in use: **true** with a
+    range, because asking for 3-5 is not a claim that the unknown ones fall
+    outside it (and every existing caller relies on this); **false** with a
+    list, because naming severity 4 and 5 should return severity 4 and 5. Set
+    it explicitly for a strict range or a list that also surfaces unknowns.
+    Without a severity filter it has no effect."""
+    includeUnknownSeverity: Boolean
     """Filter on event.firstSignalCreatedAt — inclusive."""
     from: DateTime
     to: DateTime
@@ -127,6 +165,24 @@ export const paginationTypeDef = gql`
     sourceNames: [String!]
     severityMin: Int
     severityMax: Int
+    """Exact severities to match (1-5), e.g. [1, 5] for "only the mildest and
+    the most severe". Mutually exclusive with \`severityMin\`/\`severityMax\` —
+    passing a range AND a list is rejected rather than resolved by precedence.
+    An empty list is no filter.
+
+    Unlike a range, a list is LITERAL: it returns those severities and nothing
+    else, so unknown-severity rows are excluded unless
+    \`includeUnknownSeverity\` says otherwise."""
+    severities: [Int!]
+    """Whether rows whose severity is unknown (null) are included.
+
+    Defaults to the behaviour of whichever filter is in use: **true** with a
+    range, because asking for 3-5 is not a claim that the unknown ones fall
+    outside it (and every existing caller relies on this); **false** with a
+    list, because naming severity 4 and 5 should return severity 4 and 5. Set
+    it explicitly for a strict range or a list that also surfaces unknowns.
+    Without a severity filter it has no effect."""
+    includeUnknownSeverity: Boolean
     """Filter on signal.publishedAt — inclusive."""
     from: DateTime
     to: DateTime
@@ -167,6 +223,24 @@ export const paginationTypeDef = gql`
     eventTypes: [String!]
     severityMin: Int
     severityMax: Int
+    """Exact severities to match (1-5), e.g. [1, 5] for "only the mildest and
+    the most severe". Mutually exclusive with \`severityMin\`/\`severityMax\` —
+    passing a range AND a list is rejected rather than resolved by precedence.
+    An empty list is no filter.
+
+    Unlike a range, a list is LITERAL: it returns those severities and nothing
+    else, so unknown-severity rows are excluded unless
+    \`includeUnknownSeverity\` says otherwise."""
+    severities: [Int!]
+    """Whether rows whose severity is unknown (null) are included.
+
+    Defaults to the behaviour of whichever filter is in use: **true** with a
+    range, because asking for 3-5 is not a claim that the unknown ones fall
+    outside it (and every existing caller relies on this); **false** with a
+    list, because naming severity 4 and 5 should return severity 4 and 5. Set
+    it explicitly for a strict range or a list that also surfaces unknowns.
+    Without a severity filter it has no effect."""
+    includeUnknownSeverity: Boolean
     from: DateTime
     to: DateTime
     includeDummy: Boolean

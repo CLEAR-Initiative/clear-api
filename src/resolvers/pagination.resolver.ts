@@ -13,6 +13,11 @@ import {
   getTeamScopeLocationIds,
 } from "../utils/location-scope.js";
 import { getLocationIdsWithDescendants } from "../utils/geo-resolve.js";
+import {
+  resolveSeverityFilter,
+  severityPrismaWhere,
+  severitySqlCondition,
+} from "../utils/severity-filter.js";
 import { DEFAULT_LOCALE, type Locale } from "../utils/locales.js";
 
 // ─── Constants ───────────────────────────────────────────────────────────
@@ -104,6 +109,8 @@ interface CommonFilter {
   eventTypes?: string[] | null;
   severityMin?: number | null;
   severityMax?: number | null;
+  severities?: number[] | null;
+  includeUnknownSeverity?: boolean | null;
   from?: Date | string | null;
   to?: Date | string | null;
   includeDummy?: boolean | null;
@@ -120,15 +127,6 @@ interface SignalsFilter extends Omit<CommonFilter, "eventTypes"> {
 }
 
 // ─── where-clause builders ───────────────────────────────────────────────
-
-/** Severity range → Prisma `Int` filter; returns undefined when no bound set. */
-function severityFilter(min?: number | null, max?: number | null) {
-  if (min == null && max == null) return undefined;
-  const f: Prisma.IntNullableFilter = {};
-  if (min != null) f.gte = min;
-  if (max != null) f.lte = max;
-  return f;
-}
 
 /** Date range → Prisma DateTime filter; undefined when no bound set. */
 function dateFilter(from?: Date | string | null, to?: Date | string | null) {
@@ -204,10 +202,10 @@ async function buildEventsWhere(
   if (f.eventTypes && f.eventTypes.length > 0) {
     ands.push({ types: { hasSome: f.eventTypes } });
   }
-  const sev = severityFilter(f.severityMin, f.severityMax);
-  // Keep unknown-severity (null) rows visible — they're "unknown", not "below
-  // the floor", so a severity range filter must not silently drop them.
-  if (sev) ands.push({ OR: [{ severity: sev }, { severity: null }] });
+  // Range or list, never both; a range keeps unknown-severity rows and a list
+  // is literal unless the caller says otherwise (utils/severity-filter.ts).
+  const sev = severityPrismaWhere(resolveSeverityFilter(f));
+  if (sev) ands.push(sev);
   const dt = dateFilter(f.from, f.to);
   if (dt) ands.push({ firstSignalCreatedAt: dt });
 
@@ -231,9 +229,8 @@ async function buildSignalsWhere(
   const ands: Prisma.signalsWhereInput[] = [];
 
   if (!f.includeDummy) ands.push({ isDummy: false });
-  const sev = severityFilter(f.severityMin, f.severityMax);
-  // Keep unknown-severity (null) rows visible — see events filter above.
-  if (sev) ands.push({ OR: [{ severity: sev }, { severity: null }] });
+  const sev = severityPrismaWhere(resolveSeverityFilter(f));
+  if (sev) ands.push(sev);
   const dt = dateFilter(f.from, f.to);
   if (dt) ands.push({ publishedAt: dt });
 
@@ -420,14 +417,16 @@ async function statsScope(
   // runs this SQL against the migrated schema).
   const conds: Prisma.Sql[] = [];
   if (!input.includeDummy) conds.push(Prisma.sql`${col('"isDummy"')} = false`);
-  // Null-inclusive, matching buildEventsWhere/buildSignalsWhere: unknown
-  // severity is "unknown", not "outside the range".
-  const sevBounds: Prisma.Sql[] = [];
-  if (input.severityMin != null) sevBounds.push(Prisma.sql`${col("severity")} >= ${input.severityMin}`);
-  if (input.severityMax != null) sevBounds.push(Prisma.sql`${col("severity")} <= ${input.severityMax}`);
-  if (sevBounds.length > 0) {
-    conds.push(Prisma.sql`(${col("severity")} IS NULL OR (${Prisma.join(sevBounds, " AND ")}))`);
-  }
+  // Same semantics as buildEventsWhere/buildSignalsWhere, from the same
+  // module — the two renderings drifting apart would mean the map and the
+  // facet counts beside it answered different questions.
+  const sevSql = severitySqlCondition(
+    resolveSeverityFilter(input),
+    col("severity"),
+    Prisma.sql,
+    Prisma.join,
+  );
+  if (sevSql) conds.push(sevSql);
   if (input.from) conds.push(Prisma.sql`${Prisma.raw(tsCol)} >= ${new Date(input.from)}`);
   if (input.to) conds.push(Prisma.sql`${Prisma.raw(tsCol)} <= ${new Date(input.to)}`);
   if (input.eventTypes && input.eventTypes.length > 0 && input.entity !== "signal") {
