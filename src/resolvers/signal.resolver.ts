@@ -606,7 +606,7 @@ export const signalResolvers = {
       _parent: unknown,
       args: {
         ids?: string[] | null;
-        items?: { id: string; revision: number }[] | null;
+        items?: { id: string; revision: number; relevance?: number | null }[] | null;
         status?: SignalStatusValue | null;
         runKind?: RunKind | null;
         pipelineVersion?: string | null;
@@ -652,11 +652,30 @@ export const signalResolvers = {
       // Compare-and-set: a row whose revision moved since the drain fetched
       // it is skipped and picked up by the next run.
       if (args.items!.length === 0) return 0;
+      // Relevance (#1612) is checked before any write: one bad value refuses
+      // the whole call rather than marking the batch without it.
+      const badRelevance = args.items!.find(
+        (item) =>
+          item.relevance != null &&
+          !(Number.isFinite(item.relevance) && item.relevance >= 0 && item.relevance <= 1),
+      );
+      if (badRelevance) {
+        throw new GraphQLError(
+          `relevance must be between 0 and 1 (signal ${badRelevance.id})`,
+          { extensions: { code: "BAD_USER_INPUT" } },
+        );
+      }
       const results = await context.prisma.$transaction([
         ...args.items!.map((item) =>
           context.prisma.signals.updateMany({
             where: { id: item.id, revision: item.revision },
-            data: { status, processedAt },
+            // Absent or null keeps the stored relevance: a mark without a
+            // classification (a drop, a recompute) never erases one.
+            data: {
+              status,
+              processedAt,
+              ...(item.relevance != null ? { relevance: item.relevance } : {}),
+            },
           }),
         ),
         writeProcessedOutcomes(context.prisma, args.items!.map((item) => item.id), status, processedAt, run),

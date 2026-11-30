@@ -774,6 +774,12 @@ model signals {
   title       String?
   description String?
   severity    Int? // 1-5 scale; from data source or estimated by pipeline
+  /// Relevance (0-1): how likely the Signal reports a real humanitarian
+  /// event, as Jev computed it when the drain classified the Signal
+  /// (1 - P("none")). Grouping skips a Signal below the pipeline's threshold.
+  /// Null means not classified (before #1612, or never drained), never 0.
+  /// Written by markSignalsProcessed(items:); CHECK 0 <= relevance <= 1.
+  relevance   Float?
   /// Reported fatalities/casualties for this signal. Sourced from ACLED's
   /// `fatalities` field directly, and parsed from raw text for Dataminr
   /// (regex: "X killed", "X dead", "X fatalities", etc.).

@@ -96,6 +96,12 @@ export const signalTypeDef = gql`
     description: String
     """Severity score (1–5). From data source or estimated by pipeline."""
     severity: Int
+    """Relevance (0–1): how likely this signal reports a real humanitarian
+    event, as the pipeline's classifier scored it when it processed the
+    signal. Signals below the pipeline's threshold are not grouped into
+    events. Null means not classified (signals processed before it was
+    recorded, or never processed), never 0."""
+    relevance: Float
     """Reported casualties for the signal. Sourced from ACLED's fatalities
     field; for some other feeds, parsed from the raw text via regex."""
     casualties: Int
