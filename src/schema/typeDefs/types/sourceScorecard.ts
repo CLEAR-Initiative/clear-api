@@ -9,6 +9,8 @@ export const sourceScorecardTypeDef = gql`
     from: DateTime
     """End of the range, inclusive. Defaults to now. The range spans at most 92 UTC days."""
     to: DateTime
+    """The relevance a Signal must reach to count as relevant, 0 to 1 (the pipeline sends its own grouping threshold). Without it, \`relevantSignals\` is null."""
+    relevanceThreshold: Float
   }
 
   """
@@ -88,6 +90,10 @@ export const sourceScorecardTypeDef = gql`
     ingestLagP90Seconds: Float
     """Signals received in the range whose \`publishedAt\` is after their \`collectedAt\` (a clock or date-parsing issue)."""
     negativeLagSignals: Int!
+    """Ingested Signals received in the range that are PROCESSED and carry a relevance. Signals processed before relevance was stored have none and are not counted."""
+    scoredSignals: Int!
+    """Of \`scoredSignals\`, those whose relevance is at least \`relevanceThreshold\`; null when no threshold was given. The share of relevant Signals is this over \`scoredSignals\`, unknown when that is 0."""
+    relevantSignals: Int
   }
 
   """One source on one measured UTC day."""
