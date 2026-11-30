@@ -413,6 +413,15 @@ export const queryTypeDef = gql`
     364 days with BAD_USER_INPUT. See \`LocationPrecisionMetrics\` and ADR-0012."""
     locationPrecisionMetrics(input: LocationPrecisionMetricsInput): LocationPrecisionMetrics!
 
+    """Source scorecard v1 (#1615): per data source, over a range of UTC
+    days (default: the last 30), the ingested Signals per day, the days with
+    none, freshness against the expected cadence (a source with none is
+    listed as \`NO_CADENCE_SET\`) and the ingest lag (median, p90).
+    Read-only, counts only. Admin and the pipeline's service role (which
+    exports it to the operations dashboard). Refuses an inverted range or
+    one over 92 days with BAD_USER_INPUT. See \`SourceScorecard\`."""
+    sourceScorecard(input: SourceScorecardInput): SourceScorecard!
+
     """CLEAR Agent usage: cost, latency, turns, Conversations, users, tool
     calls and the pages questions came from, over a range (default: the last
     12 ISO weeks). A turn is an Answer with recorded usage. Counts, sums and

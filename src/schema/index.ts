@@ -7,6 +7,7 @@ import { alertTypeDef } from "./typeDefs/types/alert.js";
 import { detectionTypeDef } from "./typeDefs/types/detection.js";
 import { detectionMetricsTypeDef } from "./typeDefs/types/detectionMetrics.js";
 import { locationPrecisionMetricsTypeDef } from "./typeDefs/types/locationPrecisionMetrics.js";
+import { sourceScorecardTypeDef } from "./typeDefs/types/sourceScorecard.js";
 import { agentMetricsTypeDef } from "./typeDefs/types/agentMetrics.js";
 import { metricSeriesTypeDef } from "./typeDefs/types/metricSeries.js";
 import { metricAnnotationTypeDef } from "./typeDefs/types/metricAnnotation.js";
@@ -58,6 +59,7 @@ export const typeDefs = [
   detectionTypeDef,
   detectionMetricsTypeDef,
   locationPrecisionMetricsTypeDef,
+  sourceScorecardTypeDef,
   agentMetricsTypeDef,
   metricSeriesTypeDef,
   metricAnnotationTypeDef,
