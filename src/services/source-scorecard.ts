@@ -36,7 +36,7 @@ export const MAX_SCORECARD_DAYS = 92;
 /** `data_sources.type` values of the feeds a pipeline brings in; the others (organisation, manual…) are human entry or report citations. */
 export const AUTOMATED_SOURCE_TYPES: readonly string[] = ["api", "email", "news", "webhook"];
 
-export type SourceScorecardStatus = "NEVER_SEEN" | "NO_CADENCE_SET" | "ON_SCHEDULE" | "LATE";
+export type SourceScorecardStatus = "NEVER_SEEN" | "NO_CADENCE_SET" | "NOT_MEASURED" | "ON_SCHEDULE" | "LATE";
 
 export interface SourceScorecardInput {
   from?: Date | string | null;
@@ -185,9 +185,11 @@ export function summariseSourceScorecard(
         ? "NEVER_SEEN"
         : cadenceDays == null
           ? "NO_CADENCE_SET"
-          : lastOnSchedule === false
-            ? "LATE"
-            : "ON_SCHEDULE";
+          : lastOnSchedule == null
+            ? "NOT_MEASURED"
+            : lastOnSchedule
+              ? "ON_SCHEDULE"
+              : "LATE";
     sources.push({
       source,
       registered: row != null && row.type != null,

@@ -19,6 +19,8 @@ export const sourceScorecardTypeDef = gql`
     NEVER_SEEN
     """The source delivers but has no expected cadence, so it cannot be late. Add it to the expected list to judge it."""
     NO_CADENCE_SET
+    """The source has a cadence, but no day of the range has ended yet, so its schedule cannot be judged."""
+    NOT_MEASURED
     """Within its cadence on the last measured day, as \`SOURCES_ON_SCHEDULE\` judges it."""
     ON_SCHEDULE
     """Outside its cadence on the last measured day."""
