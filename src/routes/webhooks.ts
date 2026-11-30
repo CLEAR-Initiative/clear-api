@@ -213,7 +213,7 @@ router.post("/openobserve", async (req: Request, res: Response) => {
   }
 
   const payload = req.body;
-  if (!payload || typeof payload !== "object") {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return res.status(400).json({ error: "Body must be JSON object" });
   }
 
