@@ -592,7 +592,7 @@ export const eventResolvers = {
       args: {
         id: string;
         input: EventAggregatesInput;
-        members: { id: string; revision: number }[];
+        members: { id: string; revision: number; relevance?: number | null }[];
         runKind?: RunKind | null;
         pipelineVersion?: string | null;
         runId?: string | null;
@@ -622,6 +622,13 @@ export const eventResolvers = {
           ? { countries: { set: input.countryIds.map((cid) => ({ id: cid })) } }
           : {}),
       };
+      // `relevance` is written by markSignalsProcessed only; here it would be
+      // silently ignored, so it is refused.
+      if (members.some((m) => m.relevance != null)) {
+        throw new GraphQLError("members does not take relevance (markSignalsProcessed writes it)", {
+          extensions: { code: "BAD_USER_INPUT" },
+        });
+      }
       const sent = new Map(members.map((m) => [m.id, m.revision]));
       // Would otherwise read as stale and be silently dropped.
       if (sent.size !== members.length) {

@@ -1214,6 +1214,11 @@ export const mutationTypeDef = gql`
     id: String!
     """The revision the caller read; the write applies only if it still matches."""
     revision: Int!
+    """The signal's relevance (0–1) from the classification this run made.
+    Written with the mark, under the same revision check. Absent or null
+    leaves the stored value unchanged. A value outside 0–1 refuses the call.
+    Read by markSignalsProcessed only; setEventAggregates refuses it."""
+    relevance: Float
   }
 
   """Absolute event aggregates from the pipeline's recompute. Absent fields are
