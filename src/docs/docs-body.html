@@ -4355,6 +4355,10 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>to</code></td>
     <td><code>DateTime</code></td>
     <td>End of the range, inclusive. Defaults to now. The range spans at most 92 UTC days.</td>
+  </tr><tr>
+    <td><code>relevanceThreshold</code></td>
+    <td><code>Float</code></td>
+    <td>The relevance a Signal must reach to count as relevant, 0 to 1 (the pipeline sends its own grouping threshold). Without it, `relevantSignals` is null.</td>
   </tr></tbody></table><h3 id="type-submitsignallocationchallengeinput"><code>SubmitSignalLocationChallengeInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>signalId</code></td>
     <td><code>String!</code></td>
@@ -10327,6 +10331,14 @@ first, in expected-list order, then the others by name.</td>
     <td><code>negativeLagSignals</code></td>
     <td><code>Int!</code></td>
     <td>Signals received in the range whose `publishedAt` is after their `collectedAt` (a clock or date-parsing issue).</td>
+  </tr><tr>
+    <td><code>scoredSignals</code></td>
+    <td><code>Int!</code></td>
+    <td>Ingested Signals received in the range that are PROCESSED and carry a relevance. Signals processed before relevance was stored have none and are not counted.</td>
+  </tr><tr>
+    <td><code>relevantSignals</code></td>
+    <td><code>Int</code></td>
+    <td>Of `scoredSignals`, those whose relevance is at least `relevanceThreshold`; null when no threshold was given. The share of relevant Signals is this over `scoredSignals`, unknown when that is 0.</td>
   </tr></tbody></table><h3 id="type-statsbucket"><code>StatsBucket</code> <span class="type-badge">object</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>key</code></td>
     <td><code>String!</code></td>

@@ -41,6 +41,8 @@ export type SourceScorecardStatus = "NEVER_SEEN" | "NO_CADENCE_SET" | "NOT_MEASU
 export interface SourceScorecardInput {
   from?: Date | string | null;
   to?: Date | string | null;
+  /** The relevance a Signal must reach to count as relevant (0 to 1); none = `relevantSignals` null. */
+  relevanceThreshold?: number | null;
 }
 
 /** One source's `data_sources` row, or an expected feed with none. */
@@ -66,6 +68,10 @@ export interface ScorecardStatsRow {
   lagP90Seconds: number | null;
   /** Signals received in the range whose `publishedAt` is after their `collectedAt`. */
   negativeLagSignals: number;
+  /** PROCESSED Signals received in the range that carry a relevance. */
+  scoredSignals: number;
+  /** Of those, relevance at or above the threshold; null when no threshold was given. */
+  relevantSignals: number | null;
 }
 
 export interface SourceScorecardDay {
@@ -96,6 +102,10 @@ export interface SourceScorecardRow {
   ingestLagMedianSeconds: number | null;
   ingestLagP90Seconds: number | null;
   negativeLagSignals: number;
+  /** PROCESSED Signals received in the range that carry a relevance (#1612). */
+  scoredSignals: number;
+  /** Of those, relevance at or above the threshold; null when no threshold was given. */
+  relevantSignals: number | null;
 }
 
 export interface SourceScorecard {
@@ -123,6 +133,16 @@ export function resolveScorecardRange(input: SourceScorecardInput, now: Date): {
   return range;
 }
 
+/** The relevance threshold as given, null when absent; anything outside 0 to 1 is refused. */
+export function resolveRelevanceThreshold(input: SourceScorecardInput): number | null {
+  const t = input.relevanceThreshold;
+  if (t == null) return null;
+  if (!Number.isFinite(t) || t < 0 || t > 1) {
+    throw new GraphQLError("relevanceThreshold must be between 0 and 1.", { extensions: { code: "BAD_USER_INPUT" } });
+  }
+  return t;
+}
+
 /** The scorecard from the rows read, judging only the days that ended before `now`. */
 export function summariseSourceScorecard(
   data: {
@@ -133,6 +153,7 @@ export function summariseSourceScorecard(
   },
   range: { from: Date; to: Date },
   now: Date = new Date(),
+  relevanceThreshold: number | null = null,
 ): SourceScorecard {
   const measuredAt = new Date(Math.min(range.to.getTime(), now.getTime()));
   const firstDay = utcDay(range.from);
@@ -206,6 +227,8 @@ export function summariseSourceScorecard(
       ingestLagMedianSeconds: stats?.lagMedianSeconds == null ? null : Number(stats.lagMedianSeconds),
       ingestLagP90Seconds: stats?.lagP90Seconds == null ? null : Number(stats.lagP90Seconds),
       negativeLagSignals: Number(stats?.negativeLagSignals ?? 0),
+      scoredSignals: Number(stats?.scoredSignals ?? 0),
+      relevantSignals: relevanceThreshold == null ? null : Number(stats?.relevantSignals ?? 0),
     });
   }
   return { from: range.from, to: range.to, measuredAt, sources, series };
@@ -249,13 +272,16 @@ export async function fetchScorecardDayCounts(
  * CLEAR had received by `measuredAt` (published and collected by then, so a
  * late arrival does not change a past scorecard), read one source at a time from the newest down (the
  * `published_at` index), and the lag of the ingested Signals received in the
- * range's whole days, in one pass over the range.
+ * range's whole days, in one pass over the range. The same pass counts the
+ * PROCESSED ones that carry a relevance (#1612), and those at or above the
+ * threshold (none given: compared with NULL, so 0, and reported as null).
  */
 export async function fetchScorecardStats(
   prisma: PrismaClient,
   sources: Array<{ id: string; source: string }>,
   range: { from: Date; to: Date },
   measuredAt: Date,
+  relevanceThreshold: number | null = null,
 ): Promise<ScorecardStatsRow[]> {
   if (sources.length === 0) return [];
   const from = new Date(utcDay(range.from) * DAY_MS);
@@ -265,7 +291,9 @@ export async function fetchScorecardStats(
       SELECT s."source_id",
         percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM s."collected_at" - s."published_at"))::float8 AS "lagMedianSeconds",
         percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM s."collected_at" - s."published_at"))::float8 AS "lagP90Seconds",
-        COUNT(*) FILTER (WHERE s."published_at" > s."collected_at")::int AS "negativeLagSignals"
+        COUNT(*) FILTER (WHERE s."published_at" > s."collected_at")::int AS "negativeLagSignals",
+        COUNT(*) FILTER (WHERE s."status" = 'PROCESSED' AND s."relevance" IS NOT NULL)::int AS "scoredSignals",
+        COUNT(*) FILTER (WHERE s."status" = 'PROCESSED' AND s."relevance" >= ${relevanceThreshold}::float8)::int AS "relevantSignals"
       FROM "signals" s
       WHERE s."collected_at" >= ${from}
         AND s."collected_at" < ${until}
@@ -273,7 +301,8 @@ export async function fetchScorecardStats(
       GROUP BY 1
     )
     SELECT ds."name" AS "source", latest."published_at" AS "lastPublishedAt",
-      lag."lagMedianSeconds", lag."lagP90Seconds", COALESCE(lag."negativeLagSignals", 0)::int AS "negativeLagSignals"
+      lag."lagMedianSeconds", lag."lagP90Seconds", COALESCE(lag."negativeLagSignals", 0)::int AS "negativeLagSignals",
+      COALESCE(lag."scoredSignals", 0)::int AS "scoredSignals", COALESCE(lag."relevantSignals", 0)::int AS "relevantSignals"
     FROM "data_sources" ds
     LEFT JOIN LATERAL (
       SELECT s."published_at"
@@ -297,13 +326,14 @@ export async function computeSourceScorecard(
   now: Date = new Date(),
 ): Promise<SourceScorecard> {
   const range = resolveScorecardRange(input, now);
+  const relevanceThreshold = resolveRelevanceThreshold(input);
   const measuredAt = new Date(Math.min(range.to.getTime(), now.getTime()));
   const expected = Object.entries(EXPECTED_CADENCE_DAYS).map(([source, cadenceDays]) => ({ source, cadenceDays }));
   const sources = await fetchScorecardSources(prisma);
   const [dayCounts, stats, deliveries] = await Promise.all([
     fetchScorecardDayCounts(prisma, range),
-    fetchScorecardStats(prisma, sources, range, measuredAt),
+    fetchScorecardStats(prisma, sources, range, measuredAt, relevanceThreshold),
     fetchSourceDeliveryRows(prisma, range, expected),
   ]);
-  return summariseSourceScorecard({ sources, dayCounts, stats, deliveries }, range, now);
+  return summariseSourceScorecard({ sources, dayCounts, stats, deliveries }, range, now, relevanceThreshold);
 }
