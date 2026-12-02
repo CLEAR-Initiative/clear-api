@@ -73,6 +73,10 @@
     "proxy-addr": "^2.0.8",
     "postcss": "^8.5.18",
     "source-map-js": "^1.2.2",
-    "vite": "^7.3.7"
+    "vite": "^7.3.7",
+    "cross-spawn": "^7.1.0",
+    "defu": "^6.1.5",
+    "flatted": "^3.4.2",
+    "picomatch": "^4.0.4"
   }
 }
