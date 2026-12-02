@@ -159,25 +159,34 @@ const systemLookup: LookupFn = async (hostname) => {
 };
 
 /**
- * Resolve `hostname` once and return the address to connect to. Throws
- * BlockedTargetError if ANY answer is non-public: a mixed answer is a
- * rebinding attempt, and we do not get to choose which address the attacker's
- * resolver hands out next.
+ * Order checked addresses IPv4 first, keeping DNS order within a family. Many
+ * hosts have no working IPv6 route, and an unroutable address costs a whole
+ * connect timeout before the fallback in safePost moves on.
+ */
+function ipv4First(answers: ResolvedAddress[]): ResolvedAddress[] {
+  return [...answers.filter((a) => a.family === 4), ...answers.filter((a) => a.family === 6)];
+}
+
+/**
+ * Resolve `hostname` once and return the addresses safePost may connect to,
+ * best first. Throws BlockedTargetError if ANY answer is non-public: a mixed
+ * answer is a rebinding attempt, and we do not get to choose which address the
+ * attacker's resolver hands out next.
  *
  * The error message does not name the address, so a team admin cannot use it
  * to map internal DNS.
  */
-export async function resolvePublicAddress(
+export async function resolvePublicAddresses(
   hostname: string,
   lookup: LookupFn = systemLookup,
-): Promise<ResolvedAddress> {
+): Promise<ResolvedAddress[]> {
   const bare = hostname.replace(/^\[/, "").replace(/\]$/, "");
   const literal = isIP(bare);
   if (literal) {
     if (isBlockedAddress(bare)) {
       throw new BlockedTargetError("Target address is not public");
     }
-    return { address: bare, family: literal === 6 ? 6 : 4 };
+    return [{ address: bare, family: literal === 6 ? 6 : 4 }];
   }
   if (isLocalHostname(bare)) {
     throw new BlockedTargetError("Target address is not public");
@@ -189,16 +198,19 @@ export async function resolvePublicAddress(
   if (answers.some((a) => isBlockedAddress(a.address))) {
     throw new BlockedTargetError("Target hostname resolves to a non-public address");
   }
-  return answers[0]!;
+  return ipv4First(answers);
 }
 
 /** Resolve once with no address rule — for trusted, platform-admin targets. */
-async function resolveAnyAddress(hostname: string, lookup: LookupFn): Promise<ResolvedAddress> {
+async function resolveAnyAddresses(
+  hostname: string,
+  lookup: LookupFn,
+): Promise<ResolvedAddress[]> {
   const literal = isIP(hostname);
-  if (literal) return { address: hostname, family: literal === 6 ? 6 : 4 };
-  const [first] = await lookup(hostname);
-  if (!first) throw new Error("Target hostname did not resolve");
-  return first;
+  if (literal) return [{ address: hostname, family: literal === 6 ? 6 : 4 }];
+  const answers = await lookup(hostname);
+  if (answers.length === 0) throw new Error("Target hostname did not resolve");
+  return ipv4First(answers);
 }
 
 // ── Response snippet ────────────────────────────────────────────────────────
@@ -288,6 +300,9 @@ export interface SafePostResult {
  * a network or TLS error, or a timeout.
  */
 export async function safePost(input: SafePostInput): Promise<SafePostResult> {
+  // One deadline for the whole attempt, DNS included: a slow resolver must not
+  // hold the retry worker past REQUEST_TIMEOUT_MS.
+  const deadline = Date.now() + input.timeoutMs;
   const url = new URL(input.url);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new BlockedTargetError(`Unsupported protocol ${url.protocol}`);
@@ -299,13 +314,18 @@ export async function safePost(input: SafePostInput): Promise<SafePostResult> {
   const hostname = url.hostname.replace(/^\[/, "").replace(/\]$/, "");
   const lookup = input.lookup ?? systemLookup;
 
-  const target = input.allowPrivate
-    ? await resolveAnyAddress(hostname, lookup)
-    : await resolvePublicAddress(hostname, lookup);
+  const targets = await withDeadline(
+    input.allowPrivate
+      ? resolveAnyAddresses(hostname, lookup)
+      : resolvePublicAddresses(hostname, lookup),
+    deadline,
+    "DNS lookup",
+  );
 
   const port = url.port ? Number(url.port) : protocol === "https:" ? 443 : 80;
-  const options: PinnedRequestOptions = {
-    host: target.address,
+  const send = input.request ?? nodeRequest;
+  const optionsFor = (address: string): PinnedRequestOptions => ({
+    host: address,
     port,
     path: `${url.pathname}${url.search}`,
     method: "POST",
@@ -317,11 +337,70 @@ export async function safePost(input: SafePostInput): Promise<SafePostResult> {
       Host: url.host,
       "Content-Length": String(Buffer.byteLength(input.body)),
     },
-  };
-  const send = input.request ?? nodeRequest;
+  });
 
+  // Try each checked address in turn. Move on only when this address never
+  // answered (refused, unreachable, or no reply inside its share of the
+  // time). Every address tried was checked above — none is re-resolved.
+  let lastError: unknown;
+  for (let i = 0; i < targets.length; i++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const left = targets.length - i;
+    const budget = left > 1 ? Math.ceil(remaining / left) : remaining;
+    try {
+      return await postOnce(send, protocol, optionsFor(targets[i]!.address), input.body, budget);
+    } catch (e) {
+      lastError = e;
+      if (!(e instanceof NoResponseError) || left === 1) break;
+    }
+  }
+  throw lastError ?? new Error(`Request timed out after ${input.timeoutMs}ms`);
+}
+
+/** Error codes meaning the address never accepted the connection. */
+const CONNECT_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EADDRNOTAVAIL",
+  "EAFNOSUPPORT",
+]);
+
+/** The address gave no response at all; another checked address may work. */
+class NoResponseError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "NoResponseError";
+  }
+}
+
+async function withDeadline<T>(work: Promise<T>, deadline: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ms = Math.max(0, deadline - Date.now());
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One POST to one pinned address, bounded by `timeoutMs`. */
+function postOnce(
+  send: RequestFn,
+  protocol: "http:" | "https:",
+  options: PinnedRequestOptions,
+  body: string,
+  timeoutMs: number,
+): Promise<SafePostResult> {
   return new Promise<SafePostResult>((resolve, reject) => {
     let settled = false;
+    let responded = false;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -330,6 +409,7 @@ export async function safePost(input: SafePostInput): Promise<SafePostResult> {
     };
 
     const req = send(protocol, options, (res) => {
+      responded = true;
       const chunks: Buffer[] = [];
       let received = 0;
       const done = () => {
@@ -352,10 +432,19 @@ export async function safePost(input: SafePostInput): Promise<SafePostResult> {
     });
 
     const timer = setTimeout(() => {
-      req.destroy(new Error(`Request timed out after ${input.timeoutMs}ms`));
-    }, input.timeoutMs);
+      req.destroy(
+        responded
+          ? new Error(`Request timed out after ${timeoutMs}ms`)
+          : new NoResponseError(`No response within ${timeoutMs}ms`),
+      );
+    }, timeoutMs);
 
-    req.on("error", (e) => finish(() => reject(e)));
-    req.end(input.body);
+    req.on("error", (e: NodeJS.ErrnoException) => {
+      // A refused or unreachable address is a NoResponseError, so safePost
+      // moves on to the next checked address.
+      const refused = !responded && CONNECT_ERROR_CODES.has(e.code ?? "");
+      finish(() => reject(refused ? new NoResponseError(e.message, { cause: e }) : e));
+    });
+    req.end(body);
   });
 }
