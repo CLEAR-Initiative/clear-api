@@ -7,6 +7,7 @@
 
 import { env } from "../utils/env.js";
 import { getEmailProvider, templates } from "./messaging/index.js";
+import { piiRef, redactEmails } from "../utils/log-redact.js";
 
 /** `env.BETTER_AUTH_URL` is normalised to a bare origin on load, so this
  *  concatenation can't inherit a stray path and 404. A signed-out visitor
@@ -34,8 +35,8 @@ export async function sendSignupAcknowledgement(input: {
     });
   } catch (error) {
     console.error(
-      `[auth.signup] acknowledgement email failed for ${input.email}:`,
-      error instanceof Error ? error.message : error,
+      `[auth.signup] acknowledgement email failed for ${piiRef(input.email)}:`,
+      redactEmails(error instanceof Error ? error.message : String(error)),
     );
   }
 }

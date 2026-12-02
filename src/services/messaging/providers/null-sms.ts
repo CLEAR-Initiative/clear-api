@@ -7,10 +7,11 @@
  */
 
 import type { SMSProvider, SendSMSOptions } from "../types.js";
+import { piiRef } from "../../../utils/log-redact.js";
 
 export class NullSMSProvider implements SMSProvider {
   async send(options: SendSMSOptions): Promise<boolean> {
-    console.log(`[NULL-SMS] dropped sms: to=${options.to}`);
+    console.log(`[NULL-SMS] dropped sms: to=${piiRef(options.to)}`);
     return true;
   }
 }

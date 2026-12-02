@@ -9,11 +9,12 @@
  */
 
 import type { EmailProvider, SendEmailOptions } from "../types.js";
+import { piiRef, redactEmails } from "../../../utils/log-redact.js";
 
 export class NullEmailProvider implements EmailProvider {
   async send(options: SendEmailOptions): Promise<boolean> {
     console.log(
-      `[NULL-EMAIL] dropped email: to=${options.to}, subject="${options.subject}"`,
+      `[NULL-EMAIL] dropped email: to=${piiRef(options.to)}, subject="${redactEmails(options.subject)}"`,
     );
     return true;
   }

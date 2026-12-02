@@ -1,9 +1,15 @@
 import { GraphQLError } from "graphql";
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import type { Context } from "../context.js";
 import { requireAuth, isPlatformAdmin } from "../utils/auth-guard.js";
 import { requireTeamAdminOrOrgAdmin } from "./team.resolver.js";
 import { attemptDelivery, MAX_ATTEMPTS } from "../services/webhook/deliver.js";
+import {
+  isBlockedAddress,
+  isLocalHostname,
+  sanitizeSnippet,
+} from "../services/webhook/safe-target.js";
 
 /**
  * Platform-admin-only guard. Webhook subscriptions are a system-wide
@@ -52,32 +58,14 @@ function assertValidTargetUrl(url: string): void {
   );
 }
 
-/** True for hostnames/IP-literals that point at the server's own network:
- *  loopback, RFC-1918 private, link-local (incl. the 169.254.169.254 cloud
- *  metadata endpoint), and their IPv6 equivalents. */
-function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, ""); // strip IPv6 brackets
-  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" || h === "::") return true;
-  if (h === "::1") return true; // IPv6 loopback
-  if (/^fe[89ab]/.test(h)) return true; // IPv6 link-local fe80::/10
-  if (/^f[cd]/.test(h)) return true; // IPv6 unique-local fc00::/7
-  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/);
-  if (m) {
-    const a = Number(m[1]);
-    const b = Number(m[2]);
-    if (a === 127 || a === 10) return true; // loopback / private
-    if (a === 172 && b >= 16 && b <= 31) return true; // private
-    if (a === 192 && b === 168) return true; // private
-    if (a === 169 && b === 254) return true; // link-local (incl. cloud metadata)
-  }
-  return false;
-}
-
 /** Stricter validation for TEAM-configured (`clear_alert`) webhooks: a public
  *  https endpoint only. Team admins are less trusted than platform admins, so
- *  block SSRF to internal services (loopback/private/link-local). NOTE: a
- *  hostname that *resolves* to a private address (DNS rebinding) is not caught
- *  here — delivery-time destination pinning is a follow-up. */
+ *  block SSRF to internal services. This is the save-time check, for early
+ *  feedback on obviously bad URLs (IP literals in loopback, private, link-local,
+ *  CGNAT, IPv4-mapped IPv6 and other reserved ranges; `localhost` names). A
+ *  hostname is resolved and every answer checked again at delivery time, and
+ *  the connection is pinned to the checked address (see safe-target.ts), which
+ *  is what stops DNS rebinding. */
 export function assertPublicTargetUrl(url: string): void {
   let parsed: URL;
   try {
@@ -92,9 +80,15 @@ export function assertPublicTargetUrl(url: string): void {
       extensions: { code: "BAD_USER_INPUT" },
     });
   }
-  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+  if (parsed.username || parsed.password) {
+    throw new GraphQLError("targetUrl must not contain credentials", {
+      extensions: { code: "BAD_USER_INPUT" },
+    });
+  }
+  const host = parsed.hostname.replace(/^\[/, "").replace(/\]$/, "");
+  if (isLocalHostname(host) || (isIP(host) !== 0 && isBlockedAddress(host))) {
     throw new GraphQLError(
-      "targetUrl must be a public address (loopback, private, and link-local hosts are not allowed)",
+      "targetUrl must be a public address (loopback, private, link-local and other reserved addresses are not allowed)",
       { extensions: { code: "BAD_USER_INPUT" } },
     );
   }
@@ -187,6 +181,11 @@ export const webhookResolvers = {
       nextRetryAt: Date | null;
       attemptNumber: number;
     }) => deriveStatus(parent),
+    // Rows written before delivery stored only a short snippet can hold up to
+    // 8 KB of the target's response. Sanitise on read so those are capped too.
+    responseBody: (parent: { responseBody: string | null }) =>
+      sanitizeSnippet(parent.responseBody),
+    error: (parent: { error: string | null }) => sanitizeSnippet(parent.error),
   },
 
   Query: {
@@ -362,7 +361,8 @@ export const webhookResolvers = {
         text: "Test event from clear-api webhook admin",
         issue_id: `test-${Date.now()}`,
         project: "clear-api",
-        triggered_by: ctx.user?.email ?? "unknown",
+        // The user id, not the email: the payload goes to a third party.
+        triggered_by: ctx.user?.id ?? "unknown",
         timestamp: new Date().toISOString(),
       };
       const delivery = await ctx.prisma.webhookDelivery.create({
