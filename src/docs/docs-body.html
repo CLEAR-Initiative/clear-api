@@ -11260,11 +11260,11 @@ back to the source issue in GlitchTip.</td>
   </tr><tr>
     <td><code>responseBody</code></td>
     <td><code>String</code></td>
-    <td>Truncated response body (max 8 KiB).</td>
+    <td>Short, sanitised snippet of the response body (control characters removed, max 256 characters).</td>
   </tr><tr>
     <td><code>error</code></td>
     <td><code>String</code></td>
-    <td>Network or transport error message, if the request never got a response.</td>
+    <td>Why the attempt failed without a 2xx: a network, TLS or timeout error, a blocked (non-public) target, or a redirect that was not followed.</td>
   </tr><tr>
     <td><code>succeededAt</code></td>
     <td><code>DateTime</code></td>
