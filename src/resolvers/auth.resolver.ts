@@ -98,7 +98,7 @@ export const authResolvers = {
       } catch (error) {
         console.error(
           `[AUTH] Failed to send verification email to user ${user.id}:`,
-          redactEmails(error instanceof Error ? error.message : String(error)),
+          redactEmails(error instanceof Error ? error.message : String(error), user.email),
         );
         throw new GraphQLError(
           "Failed to send verification email. Please try again later.",

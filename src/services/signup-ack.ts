@@ -36,7 +36,7 @@ export async function sendSignupAcknowledgement(input: {
   } catch (error) {
     console.error(
       `[auth.signup] acknowledgement email failed for ${piiRef(input.email)}:`,
-      redactEmails(error instanceof Error ? error.message : String(error)),
+      redactEmails(error instanceof Error ? error.message : String(error), input.email),
     );
   }
 }
