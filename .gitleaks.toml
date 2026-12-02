@@ -16,8 +16,10 @@ useDefault = true
 description = "Project allowlist — non-secret placeholders only"
 
 # Files that legitimately contain secret-SHAPED but fake values.
+# .env.example is deliberately NOT here: a real secret pasted into it must
+# still fail the scan. Write its placeholders as <angle-bracketed> words so
+# the regex below skips them.
 paths = [
-  '''\.env\.example$''',          # documented placeholders, not real values
   '''\.gitleaks\.toml$''',        # this file (contains example patterns)
   '''(^|/)uv\.lock$''',           # dependency hashes, not secrets
   '''(^|/)package-lock\.json$''',
