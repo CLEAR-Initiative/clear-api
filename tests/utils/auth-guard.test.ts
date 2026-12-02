@@ -10,6 +10,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { GraphQLError } from "graphql";
 import {
+  isPlatformAdmin,
   requireAuth,
   requireContentReader,
   requireNonWorker,
@@ -212,6 +213,44 @@ describe("requireNonWorker", () => {
 
   it("throws UNAUTHENTICATED when unauthenticated", () => {
     expect(codeOf(() => requireNonWorker(buildContext(null)))).toBe("UNAUTHENTICATED");
+  });
+});
+
+describe("isPlatformAdmin", () => {
+  it("admits only the global admin", () => {
+    expect(isPlatformAdmin({ role: "admin" })).toBe(true);
+  });
+
+  it("does NOT admit the pipeline service role", () => {
+    // `createSignal` names PIPELINE_ROLE directly in assertSuppliedSignalId
+    // instead of widening this predicate, because it is the org/team scope
+    // bypass at ~49 sites — a third of which guard a person's decision or
+    // another user's PII (clear #1846). Widening it broke
+    // pipelineIdentity.db.test.ts ("cannot make a person's decision") by
+    // letting the pipeline through requireTeamContentWriter.
+    expect(isPlatformAdmin({ role: "pipeline" })).toBe(false);
+  });
+
+  it.each(["member", "worker", "agent", "pending", "analyst", "team_admin", ""])(
+    "does not admit %s",
+    (role) => {
+      expect(isPlatformAdmin({ role })).toBe(false);
+    },
+  );
+
+  it.each([null, undefined])("does not admit %s", (user) => {
+    expect(isPlatformAdmin(user)).toBe(false);
+  });
+
+  it("leaves the admin-only mutation gates closed to the pipeline", () => {
+    expect(
+      codeOf(() => requireRole(buildContext({ id: "p1", role: "pipeline" }), ["admin"])),
+    ).toBe("FORBIDDEN");
+  });
+
+  it("still admits the pipeline where a gate names it explicitly", () => {
+    const user = { id: "p1", role: "pipeline" };
+    expect(requireRole(buildContext(user), ["admin", "pipeline"])).toBe(user);
   });
 });
 
