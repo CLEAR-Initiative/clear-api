@@ -68,7 +68,9 @@ bun run seed
 `bun run seed` loads sample locations, disaster types, data sources, signals, events, alerts and
 demo accounts, and prints the demo logins. It includes a global admin from `ADMIN_EMAIL` /
 `ADMIN_PASSWORD`. It **deletes existing locations, signals, events, alerts, organisations and
-related rows first**, so run it only on a disposable local database.
+related rows first**, so run it only on a disposable local database. It refuses to run unless
+`NODE_ENV=development` (or `ALLOW_FULL_SEED=1` for a throwaway database), because its demo
+passwords are public.
 
 **6. Run the server.**
 
