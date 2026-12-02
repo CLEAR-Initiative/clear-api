@@ -3,6 +3,7 @@ import type { Context } from "../context.js";
 import type { InputJsonValue } from "../generated/prisma/internal/prismaNamespace.js";
 import { isPlatformAdmin, requireContentReader, requireRole, requireTeamContentWriter, requireAdminOrTeamAnalystForLocations, PIPELINE_ROLE, isPipelineRole } from "../utils/auth-guard.js";
 import { logActivity } from "../utils/activity-log.js";
+import { isAllowedContentType, normaliseMimeType } from "../utils/upload-policy.js";
 import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { createPointLocation, getLocationIdsWithDescendants } from "../utils/geo-resolve.js";
 import { buildLocationFilterForTeam } from "../utils/location-scope.js";
@@ -753,6 +754,15 @@ export const signalResolvers = {
       const media: string[] = [...(input.mediaUrls ?? [])];
       if (input.media && input.media.length > 0) {
         const files = await Promise.all(input.media);
+        // Same allowlist as /api/upload: the type is stored on the S3 object
+        // and served back on every presigned GET.
+        const refused = files.find((file) => !isAllowedContentType(file.mimetype));
+        if (refused) {
+          throw new GraphQLError(
+            `File type not allowed: ${normaliseMimeType(refused.mimetype) || "unknown"}`,
+            { extensions: { code: "BAD_USER_INPUT" } },
+          );
+        }
         for (const file of files) {
           const url = await uploadFileToS3(file.createReadStream(), file.filename, file.mimetype);
           media.push(url);
