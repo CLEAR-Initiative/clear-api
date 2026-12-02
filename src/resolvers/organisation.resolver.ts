@@ -1,6 +1,6 @@
 import { GraphQLError } from "graphql";
 import type { Context } from "../context.js";
-import { isPlatformAdmin, requireAuth, requireNonWorker, requireRole } from "../utils/auth-guard.js";
+import { isHumanPlatformAdmin, isPlatformAdmin, requireAuth, requireNonWorker, requireRole } from "../utils/auth-guard.js";
 import { removeOrgMember as removeOrgMemberService } from "../services/team-membership.js";
 
 interface CreateOrganisationInput {
@@ -330,7 +330,10 @@ async function requireOrgAdmin(
   user: { id: string; role?: string | null },
   orgId: string,
 ) {
-  if (isPlatformAdmin(user)) return; // global admin bypass
+  // `isHumanPlatformAdmin`: administering an org is people-management, not a
+  // data-scope question, and `pipeline-scope.test.ts` pins these as admin-only
+  // (clear #1846).
+  if (isHumanPlatformAdmin(user)) return; // global admin bypass
 
   const membership = await prisma.organisationUsers.findUnique({
     where: {
