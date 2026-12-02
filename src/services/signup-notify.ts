@@ -18,6 +18,7 @@ import type {
   DeveloperProfileDetails,
   EmailContent,
 } from "./messaging/templates.js";
+import { piiRef, redactEmails } from "../utils/log-redact.js";
 
 /** Where maintainers approve pending sign-ups. */
 export function adminUsersUrl(): string {
@@ -31,7 +32,7 @@ async function sendToMaintainers(
   const recipients = env.SIGNUP_NOTIFY_EMAILS;
   if (recipients.length === 0) {
     console.log(
-      `[signup-notify] SIGNUP_NOTIFY_EMAILS is empty; not sending "${content.subject}"`,
+      `[signup-notify] SIGNUP_NOTIFY_EMAILS is empty; not sending "${redactEmails(content.subject)}"`,
     );
     return;
   }
@@ -53,8 +54,8 @@ async function sendToMaintainers(
     results.forEach((r, i) => {
       if (r.status === "rejected") {
         console.error(
-          `[signup-notify] ${context} email to ${recipients[i]} failed:`,
-          r.reason instanceof Error ? r.reason.message : r.reason,
+          `[signup-notify] ${context} email to ${piiRef(recipients[i])} failed:`,
+          redactEmails(r.reason instanceof Error ? r.reason.message : String(r.reason)),
         );
       }
     });

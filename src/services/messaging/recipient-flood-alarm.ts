@@ -24,6 +24,7 @@
 import * as Sentry from "@sentry/node";
 import { env } from "../../utils/env.js";
 import type { EmailProvider, SendEmailOptions } from "./types.js";
+import { piiRef } from "../../utils/log-redact.js";
 
 /** Send times for one recipient, newest last, trimmed to the window. */
 type Hits = number[];
@@ -96,7 +97,7 @@ function defaultRaise(alarm: RecipientFloodAlarm): void {
   const also =
     alarm.alsoAffected > 0 ? ` (+${alarm.alsoAffected} more recipient(s) over threshold)` : "";
   const message =
-    `[MAIL FLOOD] ${alarm.recipient} received ${alarm.count} emails in ` +
+    `[MAIL FLOOD] ${piiRef(alarm.recipient)} received ${alarm.count} emails in ` +
     `${alarm.windowMinutes}m (threshold ${alarm.threshold}), most recently from ` +
     `${alarm.sentBy}${also}`;
 
@@ -118,7 +119,8 @@ function defaultRaise(alarm: RecipientFloodAlarm): void {
     level: "error",
     tags: { alarm: "recipient_mail_flood", sent_by: alarm.sentBy },
     extra: {
-      recipient: alarm.recipient,
+      // Hashed, not the address — see piiRef for how to find the user.
+      recipient: piiRef(alarm.recipient),
       count: alarm.count,
       windowMinutes: alarm.windowMinutes,
       threshold: alarm.threshold,

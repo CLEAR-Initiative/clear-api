@@ -1081,8 +1081,8 @@ export const eventResolvers = {
             console.log(`[escalateEvent] ${emailUsers.length}/${recipients.length} users have email notifications enabled`);
 
             if (emailUsers.length > 0) {
-              const emailList = emailUsers.map((u) => u.email).join(", ");
-              console.log(`[escalateEvent] Sending emails to: ${emailList}`);
+              const userIdList = emailUsers.map((u) => u.id).join(", ");
+              console.log(`[escalateEvent] Sending emails to users: ${userIdList}`);
               void (async () => {
                 try {
                   const emailProvider = await getEmailProvider();

@@ -19,6 +19,7 @@ const { withRecipientFloodAlarm } = await import(
   "../../src/services/messaging/recipient-flood-alarm.js"
 );
 import type { EmailProvider, SendEmailOptions } from "../../src/services/messaging/types.js";
+import { piiRef } from "../../src/utils/log-redact.js";
 
 const msg = (to: string): SendEmailOptions => ({ to, subject: "s", textBody: "t" });
 
@@ -60,7 +61,8 @@ describe("the default alarm report", () => {
 
     const [err, opts] = captureException.mock.calls[0]!;
     expect(opts.extra).toMatchObject({
-      recipient: "ana@example.test",
+      // Hashed: the address itself must not reach GlitchTip or the logs.
+      recipient: piiRef("ana@example.test"),
       count: 3,
       threshold: 2,
       windowMinutes: 60,
@@ -68,8 +70,9 @@ describe("the default alarm report", () => {
     // Tagged so GlitchTip can route on it, and so one flood groups as one issue.
     expect(opts.tags.alarm).toBe("recipient_mail_flood");
     expect(opts.tags.sent_by).toBeTruthy();
-    // The message names who and how much, for an operator reading the title.
-    expect((err as Error).message).toContain("ana@example.test");
+    // The message names who (as a hash) and how much, for an operator reading the title.
+    expect((err as Error).message).toContain(piiRef("ana@example.test"));
+    expect((err as Error).message).not.toContain("ana@example.test");
     expect((err as Error).message).toContain("3 emails");
   });
 
@@ -80,7 +83,7 @@ describe("the default alarm report", () => {
     for (let i = 0; i < 3; i++) await p.send(msg("ana@example.test"));
 
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("[MAIL FLOOD] ana@example.test received 3 emails"),
+      expect.stringContaining(`[MAIL FLOOD] ${piiRef("ana@example.test")} received 3 emails`),
     );
   });
 

@@ -12,6 +12,7 @@
 
 import type { SMSProvider, SendSMSOptions } from "../types.js";
 import { createLogger } from "../../../utils/logger.js";
+import { piiRef } from "../../../utils/log-redact.js";
 
 const log = createLogger("sms:46elks");
 const API_URL = "https://api.46elks.com/a1/sms";
@@ -58,12 +59,12 @@ export class Elks46SMSProvider implements SMSProvider {
 
     if (!res.ok) {
       const errText = await res.text();
-      log.error({ status: res.status, body: errText, to }, "46elks SMS send failed");
+      log.error({ status: res.status, body: errText, to: piiRef(to) }, "46elks SMS send failed");
       return false;
     }
 
     const data = (await res.json()) as { id?: string; status?: string };
-    log.info({ id: data.id, status: data.status, to }, "46elks SMS sent");
+    log.info({ id: data.id, status: data.status, to: piiRef(to) }, "46elks SMS sent");
     return true;
   }
 }
