@@ -40,18 +40,27 @@ const PIPELINE_SIGNAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]
 const isManualPayload = (rawData: unknown): boolean =>
   (rawData as { manual?: unknown } | null)?.manual === true;
 
-/** Refuses a supplied id unless a platform admin sends it as a lowercase
- *  UUIDv5 on a non-manual payload with an externalId, so callers can't inject
- *  arbitrary ids. */
+/** Refuses a supplied id unless the pipeline or a platform admin sends it as a
+ *  lowercase UUIDv5 on a non-manual payload with an externalId, so callers
+ *  can't inject arbitrary ids. */
 function assertSuppliedSignalId(input: CreateSignalInput, context: Context): void {
   if (input.id == null) return;
-  // Only the pipeline mints Signal ids, and PIPELINE_ROLE carries
-  // platform-admin privileges (#430, clear #1846). A team analyst could
-  // otherwise take the v5 id of a future pipeline record under another
-  // externalId, and that record's push would then fail with CONFLICT for
-  // good (ADR-0023).
-  if (!isPlatformAdmin(context.user)) {
-    throw new GraphQLError("Only a platform admin (the pipeline) can supply a Signal id", {
+  // The pipeline mints Signal ids, so PIPELINE_ROLE is named here alongside
+  // the global admin. It used to gate on `isPlatformAdmin` alone — four lines
+  // after the caller had already been admitted by `isPipelineRole` above —
+  // which refused every push from an environment whose key is provisioned as
+  // `pipeline` rather than `admin` (#430, clear #1846).
+  //
+  // Named here rather than folded into `isPlatformAdmin`: that predicate is
+  // the org/team scope bypass at ~49 sites, a third of which guard a person's
+  // decision or another user's PII and must keep excluding service roles.
+  // Widening it is a deliberate auth change, tracked separately.
+  //
+  // A team analyst could otherwise take the v5 id of a future pipeline record
+  // under another externalId, and that record's push would then fail with
+  // CONFLICT for good (ADR-0023).
+  if (!isPipelineRole(context.user) && !isPlatformAdmin(context.user)) {
+    throw new GraphQLError("Only the pipeline or a platform admin can supply a Signal id", {
       extensions: { code: "FORBIDDEN" },
     });
   }

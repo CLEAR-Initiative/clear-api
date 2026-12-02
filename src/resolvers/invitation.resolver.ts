@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { GraphQLError } from "graphql";
 import type { Context } from "../context.js";
 import {
-  isHumanPlatformAdmin,
+  isPlatformAdmin,
   requireNonWorker,
   TEAM_ADMIN_ROLES,
 } from "../utils/auth-guard.js";
@@ -58,9 +58,8 @@ function invitationStatus(invite: {
 async function requireOrgAdmin(context: Context, organisationId: string) {
   const user = requireNonWorker(context);
 
-  // `isHumanPlatformAdmin`: inviting and org membership are people-management,
-  // so the pipeline's platform-admin privileges do not reach here (clear #1846).
-  if (isHumanPlatformAdmin(user)) return user;
+  // Global admins bypass org-level checks
+  if (isPlatformAdmin(user)) return user;
 
   const membership = await context.prisma.organisationUsers.findUnique({
     where: {
@@ -92,8 +91,7 @@ async function requireInviter(
   teamIds: string[],
 ) {
   const user = requireNonWorker(context);
-  // People-management: see requireOrgAdmin above (clear #1846).
-  if (isHumanPlatformAdmin(user)) return user;
+  if (isPlatformAdmin(user)) return user;
 
   const membership = await context.prisma.organisationUsers.findUnique({
     where: {

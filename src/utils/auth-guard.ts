@@ -21,26 +21,6 @@ export function requireAuth(context: Context) {
 }
 
 /**
- * Roles carrying platform-admin privileges: the global `admin`, and
- * clear-pipeline's service role.
- *
- * The pipeline belongs here because it ingests for every org and team and so
- * is never a member of any of them — the same reason `admin` is on the list.
- * Enumerating it per call site instead left `assertSuppliedSignalId` gating on
- * `isPlatformAdmin` four lines after `createSignal` had already admitted the
- * caller via `isPipelineRole`, which refused every gx push from an environment
- * whose key is correctly provisioned as `pipeline` (clear #1846).
- *
- * This is the SCOPE-BYPASS tier only. It deliberately does not extend to the
- * `requireRole(["admin"])` gates — `updateUserRole`, the API-key minting in
- * `devUser.resolver.ts` — so a leaked pipeline key cannot promote an account.
- * Those sites name `["admin", PIPELINE_ROLE]` where the pipeline needs them.
- * Human-only writes stay human-only via `requireNonWorkerContentReader`,
- * which rejects this role after the checks here have passed.
- */
-const PLATFORM_ADMIN_ROLES: ReadonlySet<string> = new Set(["admin", PIPELINE_ROLE]);
-
-/**
  * Global-admin bypass predicate. Every org- or team-scoped permission gate
  * MUST short-circuit on this before consulting membership tables, so a
  * platform admin can act on any org/team without an explicit membership
@@ -49,23 +29,6 @@ const PLATFORM_ADMIN_ROLES: ReadonlySet<string> = new Set(["admin", PIPELINE_ROL
  * ~10 scattered `user.role === "admin"` checks.
  */
 export function isPlatformAdmin(
-  user: { role?: string | null } | null | undefined,
-): boolean {
-  return !!user?.role && PLATFORM_ADMIN_ROLES.has(user.role);
-}
-
-/**
- * Platform admin, **excluding service roles** — for gates that administer
- * people and credentials rather than data: org membership and invites, another
- * user's API key, the ground-intel hotline. `pipeline-scope.test.ts` pins those
- * as admin-only, and they are not scope questions, so the pipeline's
- * platform-admin privileges stop here.
- *
- * Use `isPlatformAdmin` for the scope bypass and this for people-management.
- * The distinction only became necessary once PIPELINE_ROLE joined the former
- * (clear #1846); before that one predicate did both jobs by accident.
- */
-export function isHumanPlatformAdmin(
   user: { role?: string | null } | null | undefined,
 ): boolean {
   return user?.role === "admin";
@@ -397,10 +360,7 @@ export async function requireGroundInboxAccess(
   context: Context,
 ): Promise<{ user: ReturnType<typeof requireAuth>; canTriage: boolean; sourceIds: string[] | null }> {
   const user = requireAuth(context);
-  // `isHumanPlatformAdmin`, not `isPlatformAdmin`: the hotline is a human
-  // triage surface and excludes service roles by design (see below). A service
-  // role falls through to the FORBIDDEN at the end without a DB lookup.
-  if (isHumanPlatformAdmin(user)) {
+  if (isPlatformAdmin(user)) {
     return { user, canTriage: false, sourceIds: null };
   }
   // An ERM / team admin carries the global `member` role plus the TEAM role.
