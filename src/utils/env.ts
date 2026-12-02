@@ -393,6 +393,14 @@ const envSchema = z.object({
         )
         .min(1, "TASK_IMPACT_PRIOR_KINDS must name at least one kind that is not retired"),
     ),
+
+  // ─── Abuse limits (src/utils/rate-limit.ts) ──────────────────────
+  /** Multiplies every request rate limit. 2 doubles them; 0 turns rate
+   *  limiting off. For an emergency, without a code change. Empty means 1. */
+  RATE_LIMIT_SCALE: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().nonnegative().default(1),
+  ),
 });
 
 const parsed = envSchema.parse(process.env);

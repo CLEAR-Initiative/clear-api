@@ -113,6 +113,10 @@ const EXPECTED_CLIENT_ERROR_CODES = new Set([
   "BAD_USER_INPUT",
   "PERSISTED_QUERY_NOT_FOUND",
   "PERSISTED_QUERY_NOT_SUPPORTED",
+  // A query over the depth or size limit (`query-limits.ts`): refused on
+  // purpose, often an abuse attempt, never a server fault.
+  "QUERY_TOO_DEEP",
+  "QUERY_TOO_COMPLEX",
 ]);
 
 /** The error's `extensions.code` when it is an expected client error, else undefined. */
