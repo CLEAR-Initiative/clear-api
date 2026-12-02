@@ -69,7 +69,10 @@ export class SMTPEmailProvider implements EmailProvider {
     } catch (error) {
       // SMTP errors echo the recipient ("550 <ana@…> rejected"). Scrub the
       // message before it is logged here or by the caller.
-      const message = redactEmails(error instanceof Error ? error.message : String(error));
+      const message = redactEmails(
+        error instanceof Error ? error.message : String(error),
+        options.to,
+      );
       console.error(`[SMTP] FAILED to ${piiRef(options.to)}:`, message);
       // No `cause`: it would carry the unscrubbed original into any log that
       // prints the error object.
