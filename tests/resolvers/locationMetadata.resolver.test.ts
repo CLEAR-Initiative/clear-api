@@ -7,7 +7,7 @@
  * `vi.fn()` delegates and focus on logic that needs no real DB:
  *
  *   Queries (locationMetadata / allLocationMetadata / locationMetadataHistory):
- *     - the requireAuth gate, and
+ *     - the requireContentReader gate (signed in AND approved; pending is refused), and
  *     - the `current` flag → `validTo: null` filter (default true, opt-out),
  *       plus the optional `type` filter on `locationMetadata`.
  *   Mutations:
@@ -37,7 +37,8 @@ function buildContext(user: User, prisma: Record<string, unknown> = {}): Context
   } as Context;
 }
 
-const VIEWER = { id: "u1", role: "viewer" };
+const VIEWER = { id: "u1", role: "member" };
+const PENDING = { id: "n1", role: "pending" };
 const ADMIN = { id: "a1", role: "admin" };
 const PIPELINE = { id: "p1", role: "pipeline" };
 
@@ -81,6 +82,14 @@ describe("Query.locationMetadata", () => {
     ).rejects.toMatchObject({ extensions: { code: "UNAUTHENTICATED" } });
     expect(findMany).not.toHaveBeenCalled();
   });
+
+  it("refuses a pending (unapproved) account before reading", async () => {
+    const findMany = vi.fn();
+    await expect(
+      locationMetadata(null, { locationId: "L1" }, buildContext(PENDING, { locationMetadata: { findMany } })),
+    ).rejects.toMatchObject({ extensions: { code: "FORBIDDEN", subCode: "PENDING_APPROVAL" } });
+    expect(findMany).not.toHaveBeenCalled();
+  });
 });
 
 describe("Query.allLocationMetadata", () => {
@@ -106,6 +115,12 @@ describe("Query.allLocationMetadata", () => {
       allLocationMetadata(null, { type: "x" }, buildContext(null, { locationMetadata: { findMany: vi.fn() } })),
     ).rejects.toMatchObject({ extensions: { code: "UNAUTHENTICATED" } });
   });
+
+  it("refuses a pending (unapproved) account", async () => {
+    await expect(
+      allLocationMetadata(null, { type: "x" }, buildContext(PENDING, { locationMetadata: { findMany: vi.fn() } })),
+    ).rejects.toMatchObject({ extensions: { code: "FORBIDDEN", subCode: "PENDING_APPROVAL" } });
+  });
 });
 
 describe("Query.locationMetadataHistory", () => {
@@ -126,6 +141,16 @@ describe("Query.locationMetadataHistory", () => {
         buildContext(null, { locationMetadata: { findMany: vi.fn() } }),
       ),
     ).rejects.toMatchObject({ extensions: { code: "UNAUTHENTICATED" } });
+  });
+
+  it("refuses a pending (unapproved) account", async () => {
+    await expect(
+      locationMetadataHistory(
+        null,
+        { locationId: "L1", type: "x" },
+        buildContext(PENDING, { locationMetadata: { findMany: vi.fn() } }),
+      ),
+    ).rejects.toMatchObject({ extensions: { code: "FORBIDDEN", subCode: "PENDING_APPROVAL" } });
   });
 });
 

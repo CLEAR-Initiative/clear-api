@@ -1,7 +1,7 @@
 import { GraphQLError } from "graphql";
 import type { Context } from "../context.js";
 import type { InputJsonValue } from "../generated/prisma/internal/prismaNamespace.js";
-import { requireAuth, requireRole } from "../utils/auth-guard.js";
+import { requireContentReader, requireRole } from "../utils/auth-guard.js";
 
 interface UpsertLocationMetadataInput {
   locationId: string;
@@ -42,7 +42,7 @@ export const locationMetadataResolvers = {
       args: { locationId: string; type?: string; current?: boolean },
       context: Context,
     ) => {
-      requireAuth(context);
+      requireContentReader(context);
       const onlyCurrent = args.current ?? true;
       return context.prisma.locationMetadata.findMany({
         where: {
@@ -59,7 +59,7 @@ export const locationMetadataResolvers = {
       args: { type: string; current?: boolean },
       context: Context,
     ) => {
-      requireAuth(context);
+      requireContentReader(context);
       const onlyCurrent = args.current ?? true;
       return context.prisma.locationMetadata.findMany({
         where: {
@@ -75,7 +75,7 @@ export const locationMetadataResolvers = {
       args: { locationId: string; type: string },
       context: Context,
     ) => {
-      requireAuth(context);
+      requireContentReader(context);
       return context.prisma.locationMetadata.findMany({
         where: { locationId: args.locationId, type: args.type },
         orderBy: { validFrom: "desc" },
