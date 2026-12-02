@@ -1,4 +1,4 @@
-import type { IncomingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import * as Sentry from "@sentry/node";
 import { fromNodeHeaders } from "better-auth/node";
 import { auth, type Session, type User } from "../lib/auth.js";
@@ -154,4 +154,23 @@ export async function resolveRequestAuth(
   const viaAgent = user ? await isAgentRequest(headers) : false;
 
   return { user, session, authMethod, viaAgent };
+}
+
+const resolvedByRequest = new WeakMap<IncomingMessage, Promise<ResolvedAuth>>();
+
+/**
+ * `resolveRequestAuth` for one request, looked up at most once.
+ *
+ * The `/graphql` and `/api/upload` gates resolve the caller before reading
+ * the body (to refuse anonymous uploads and pick a body limit), and the
+ * GraphQL context needs the same answer afterwards. This keeps it to one
+ * session or API-key lookup per request.
+ */
+export function resolveRequestAuthOnce(req: IncomingMessage): Promise<ResolvedAuth> {
+  let resolved = resolvedByRequest.get(req);
+  if (!resolved) {
+    resolved = resolveRequestAuth(req.headers);
+    resolvedByRequest.set(req, resolved);
+  }
+  return resolved;
 }

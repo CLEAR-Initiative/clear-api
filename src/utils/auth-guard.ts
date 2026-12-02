@@ -243,6 +243,11 @@ const APPROVED_ROLES: ReadonlySet<string> = new Set([
   PIPELINE_ROLE,
 ]);
 
+/** True for roles that may read platform data (everyone but pending accounts). */
+export function isApprovedRole(role: string | null | undefined): boolean {
+  return !!role && APPROVED_ROLES.has(role);
+}
+
 export function requireContentReader(context: Context) {
   const user = requireAuth(context);
   if (!user.role || !APPROVED_ROLES.has(user.role)) {
