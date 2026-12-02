@@ -55,7 +55,7 @@ export async function sendApprovalEmail(
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.error(
-      `[approveUser] approval email failed for ${piiRef(input.email)}: ${redactEmails(reason)}`,
+      `[approveUser] approval email failed for ${piiRef(input.email)}: ${redactEmails(reason, input.email)}`,
     );
     return { ok: false, reason };
   } finally {

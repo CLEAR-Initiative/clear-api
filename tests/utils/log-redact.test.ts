@@ -49,6 +49,21 @@ describe("redactEmails", () => {
   });
 });
 
+describe("redactEmails — addresses the plain pattern misses", () => {
+  it("scrubs a quoted local part", () => {
+    const quoted = '"ana b"@example.org';
+    const out = redactEmails(`550 <${quoted}> rejected`);
+    expect(out).not.toContain("example.org");
+    expect(out).toContain(piiRef(quoted));
+  });
+
+  it("scrubs a known recipient whatever its shape", () => {
+    const odd = "ana(comment)@example.org";
+    const out = redactEmails(`rejected ${odd.toUpperCase()}`, odd);
+    expect(out).toBe(`rejected ${piiRef(odd)}`);
+  });
+});
+
 describe("email providers", () => {
   it("NullEmailProvider logs a hash, not the recipient or an address in the subject", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});

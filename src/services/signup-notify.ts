@@ -55,7 +55,10 @@ async function sendToMaintainers(
       if (r.status === "rejected") {
         console.error(
           `[signup-notify] ${context} email to ${piiRef(recipients[i])} failed:`,
-          redactEmails(r.reason instanceof Error ? r.reason.message : String(r.reason)),
+          redactEmails(
+            r.reason instanceof Error ? r.reason.message : String(r.reason),
+            recipients[i],
+          ),
         );
       }
     });

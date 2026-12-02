@@ -94,7 +94,10 @@ export class PostmarkEmailProvider implements EmailProvider {
     >;
 
     if (result.ErrorCode && result.ErrorCode !== 0) {
-      const msg = redactEmails((result.Message as string) ?? "Unknown Postmark error");
+      const msg = redactEmails(
+        (result.Message as string) ?? "Unknown Postmark error",
+        options.to,
+      );
       console.error(
         `[POSTMARK] FAILED to ${piiRef(options.to)}: ErrorCode=${result.ErrorCode}, Message=${msg}`,
       );

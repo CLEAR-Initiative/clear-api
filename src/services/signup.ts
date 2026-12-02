@@ -62,7 +62,7 @@ export async function onDeveloperSignedUp(user: {
         ? crm.value.reason
         : null;
   if (crmFailure) {
-    console.error(`[auth.signup] CRM prospects sync failed for user ${user.id}: ${redactEmails(crmFailure)}`);
+    console.error(`[auth.signup] CRM prospects sync failed for user ${user.id}: ${redactEmails(crmFailure, user.email)}`);
     await logActivity(prisma, {
       userId: user.id,
       action: "user.crm_sync_failed",

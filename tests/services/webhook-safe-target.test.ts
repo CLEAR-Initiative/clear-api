@@ -19,7 +19,7 @@ import {
   BlockedTargetError,
   RESPONSE_SNIPPET_MAX,
   isBlockedAddress,
-  resolvePublicAddress,
+  resolvePublicAddresses,
   safePost,
   sanitizeSnippet,
   type LookupFn,
@@ -121,38 +121,41 @@ describe("assertPublicTargetUrl (save-time check)", () => {
   });
 });
 
-describe("resolvePublicAddress", () => {
+describe("resolvePublicAddresses", () => {
   const answers = (...ips: string[]): LookupFn => async () =>
     ips.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }) as const);
 
   it("blocks a hostname that resolves to an IPv4-mapped IPv6 loopback", async () => {
     await expect(
-      resolvePublicAddress("evil.example", answers("::ffff:127.0.0.1")),
+      resolvePublicAddresses("evil.example", answers("::ffff:127.0.0.1")),
     ).rejects.toBeInstanceOf(BlockedTargetError);
   });
 
   it("blocks a hostname that resolves into CGNAT", async () => {
     await expect(
-      resolvePublicAddress("evil.example", answers("100.64.12.34")),
+      resolvePublicAddresses("evil.example", answers("100.64.12.34")),
     ).rejects.toBeInstanceOf(BlockedTargetError);
   });
 
   it("blocks when ANY answer is private, even if the first is public", async () => {
     await expect(
-      resolvePublicAddress("evil.example", answers(PUBLIC_V4, "10.0.0.5")),
+      resolvePublicAddresses("evil.example", answers(PUBLIC_V4, "10.0.0.5")),
     ).rejects.toBeInstanceOf(BlockedTargetError);
   });
 
   it("does not name the internal address in the error", async () => {
     await expect(
-      resolvePublicAddress("evil.example", answers("10.20.30.40")),
+      resolvePublicAddresses("evil.example", answers("10.20.30.40")),
     ).rejects.not.toThrow(/10\.20\.30\.40/);
   });
 
-  it("returns the first answer when all are public", async () => {
+  it("returns every answer, IPv4 first, when all are public", async () => {
     await expect(
-      resolvePublicAddress("ok.example", answers(PUBLIC_V4, "2606:4700:4700::1111")),
-    ).resolves.toEqual({ address: PUBLIC_V4, family: 4 });
+      resolvePublicAddresses("ok.example", answers("2606:4700:4700::1111", PUBLIC_V4)),
+    ).resolves.toEqual([
+      { address: PUBLIC_V4, family: 4 },
+      { address: "2606:4700:4700::1111", family: 6 },
+    ]);
   });
 });
 
@@ -324,6 +327,127 @@ describe("safePost — over a real socket", () => {
     // No control characters survive (NUL, ESC, CR, LF, TAB, DEL).
     expect([...res.snippet!].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)).toBe(false);
     expect(res.snippet!.startsWith("<h1>Internal")).toBe(true);
+  });
+});
+
+/**
+ * A RequestFn stub scripted per call: "refuse" errors with ECONNREFUSED,
+ * "hang" never answers, a number answers with that status.
+ */
+function scriptedRequest(
+  script: Array<"refuse" | "hang" | number | { status: number; bodyDelayMs: number }>,
+) {
+  const calls: PinnedRequestOptions[] = [];
+  const request: RequestFn = (_protocol, options, onResponse) => {
+    const step = script[calls.length] ?? 200;
+    calls.push(options);
+    const req = new EventEmitter() as EventEmitter & {
+      end: (b: string) => void;
+      destroy: (e?: Error) => void;
+    };
+    req.destroy = (e?: Error) => {
+      if (e) req.emit("error", e);
+    };
+    req.end = () => {
+      if (step === "hang") return;
+      if (step === "refuse") {
+        const e = Object.assign(new Error(`connect ECONNREFUSED ${options.host}:443`), {
+          code: "ECONNREFUSED",
+        });
+        setImmediate(() => req.emit("error", e));
+        return;
+      }
+      const status = typeof step === "number" ? step : step.status;
+      const res = Object.assign(new PassThrough(), { statusCode: status, headers: {} });
+      // Headers now; the body (if delayed) later.
+      onResponse(res as unknown as http.IncomingMessage);
+      if (typeof step === "number") res.end("");
+      else setTimeout(() => res.end("done"), step.bodyDelayMs);
+    };
+    return req as unknown as http.ClientRequest;
+  };
+  return { request, calls };
+}
+
+describe("safePost — deadline and address fallback", () => {
+  const two: LookupFn = async () => [
+    { address: "2606:4700:4700::1111", family: 6 },
+    { address: PUBLIC_V4, family: 4 },
+    { address: "8.8.8.8", family: 4 },
+  ];
+
+  it("counts a slow DNS lookup against the timeout", async () => {
+    const { request, calls } = scriptedRequest([200]);
+    const started = Date.now();
+    await expect(
+      safePost({
+        url: "https://slow-dns.example/",
+        headers: {},
+        body: "{}",
+        timeoutMs: 100,
+        lookup: () => new Promise(() => {}),
+        request,
+      }),
+    ).rejects.toThrow(/DNS lookup timed out/);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("tries IPv4 first, then the next checked address when one refuses", async () => {
+    const { request, calls } = scriptedRequest(["refuse", 200]);
+    const res = await safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 1000, lookup: two, request });
+    expect(res.status).toBe(200);
+    expect(calls.map((c) => c.host)).toEqual([PUBLIC_V4, "8.8.8.8"]);
+  });
+
+  it("moves on from an address that never answers within its share of the time", async () => {
+    const { request, calls } = scriptedRequest(["hang", 200]);
+    const res = await safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 300, lookup: two, request });
+    expect(res.status).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("lets a slow body use the whole remaining deadline once headers arrive", async () => {
+    // Three addresses and 300ms: the first gets a 100ms share for headers.
+    // Headers come at once, the body at 200ms: past the share, inside the deadline.
+    const { request, calls } = scriptedRequest([{ status: 200, bodyDelayMs: 200 }]);
+    const res = await safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 300, lookup: two, request });
+    expect(res).toEqual({ status: 200, snippet: "done" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("still fails a body that outlasts the overall deadline", async () => {
+    const { request } = scriptedRequest([{ status: 200, bodyDelayMs: 1000 }]);
+    await expect(
+      safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 150, lookup: two, request }),
+    ).rejects.toThrow(/timed out/);
+  });
+
+  it("does not try another address once one has responded", async () => {
+    const { request, calls } = scriptedRequest([500, 200]);
+    const res = await safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 1000, lookup: two, request });
+    expect(res.status).toBe(500);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("never falls back to an address it did not check", async () => {
+    // The answer set is checked as a whole before any connection: one bad
+    // answer blocks the delivery, so the fallback cannot reach it.
+    const { request, calls } = scriptedRequest(["refuse", 200]);
+    await expect(
+      safePost({
+        url: "https://mixed.example/",
+        headers: {},
+        body: "{}",
+        timeoutMs: 1000,
+        lookup: async () => [
+          { address: PUBLIC_V4, family: 4 },
+          { address: "10.0.0.1", family: 4 },
+        ],
+        request,
+      }),
+    ).rejects.toBeInstanceOf(BlockedTargetError);
+    expect(calls).toHaveLength(0);
   });
 });
 
