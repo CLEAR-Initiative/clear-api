@@ -45,10 +45,11 @@ const isManualPayload = (rawData: unknown): boolean =>
  *  arbitrary ids. */
 function assertSuppliedSignalId(input: CreateSignalInput, context: Context): void {
   if (input.id == null) return;
-  // Only the pipeline mints Signal ids, and it authenticates as a platform
-  // admin. A team analyst could otherwise take the v5 id of a future pipeline
-  // record under another externalId, and that record's push would then fail
-  // with CONFLICT for good (ADR-0023).
+  // Only the pipeline mints Signal ids, and PIPELINE_ROLE carries
+  // platform-admin privileges (#430, clear #1846). A team analyst could
+  // otherwise take the v5 id of a future pipeline record under another
+  // externalId, and that record's push would then fail with CONFLICT for
+  // good (ADR-0023).
   if (!isPlatformAdmin(context.user)) {
     throw new GraphQLError("Only a platform admin (the pipeline) can supply a Signal id", {
       extensions: { code: "FORBIDDEN" },

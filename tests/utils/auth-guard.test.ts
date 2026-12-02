@@ -10,6 +10,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { GraphQLError } from "graphql";
 import {
+  isHumanPlatformAdmin,
+  isPlatformAdmin,
   requireAuth,
   requireContentReader,
   requireNonWorker,
@@ -212,6 +214,71 @@ describe("requireNonWorker", () => {
 
   it("throws UNAUTHENTICATED when unauthenticated", () => {
     expect(codeOf(() => requireNonWorker(buildContext(null)))).toBe("UNAUTHENTICATED");
+  });
+});
+
+describe("isPlatformAdmin", () => {
+  it.each(["admin", "pipeline"])("grants the scope bypass to %s", (role) => {
+    expect(isPlatformAdmin({ role })).toBe(true);
+  });
+
+  it.each(["member", "worker", "agent", "pending", "analyst", "team_admin", ""])(
+    "withholds it from %s",
+    (role) => {
+      expect(isPlatformAdmin({ role })).toBe(false);
+    },
+  );
+
+  it.each([null, undefined])("withholds it from %s", (user) => {
+    expect(isPlatformAdmin(user)).toBe(false);
+  });
+
+  it("flows through a real scope gate for the pipeline", () => {
+    // resolveTeamMembership short-circuits on the predicate, so the pipeline
+    // reaches any team's data without a membership row — the property that
+    // lets `createSignal` accept a pipeline-minted id (clear #1846).
+    return expect(
+      resolveTeamMembership({} as never, "pipeline-user", "team-1", "pipeline"),
+    ).resolves.toBeNull();
+  });
+
+  it("stops at the scope bypass — the pipeline is NOT admin for requireRole", () => {
+    // The limit of the grant, and the reason it is a set here rather than a
+    // change to requireRole: `updateUserRole` and the API-key minting in
+    // devUser.resolver.ts are requireRole(["admin"]) gates, so a leaked
+    // pipeline key cannot promote an account.
+    expect(
+      codeOf(() => requireRole(buildContext({ id: "p1", role: "pipeline" }), ["admin"])),
+    ).toBe("FORBIDDEN");
+  });
+
+  it("still admits the pipeline where a gate names it explicitly", () => {
+    const user = { id: "p1", role: "pipeline" };
+    expect(requireRole(buildContext(user), ["admin", "pipeline"])).toBe(user);
+  });
+});
+
+describe("isHumanPlatformAdmin", () => {
+  // The people-management counterpart: org membership and invites, another
+  // user's API key, the ground-intel hotline. These are not scope questions,
+  // so the pipeline's platform-admin privileges must not reach them — and
+  // pipeline-scope.test.ts only checks that no WRITE happened, so a gate that
+  // let the pipeline through to a read would pass there unnoticed.
+  it("admits the global admin", () => {
+    expect(isHumanPlatformAdmin({ role: "admin" })).toBe(true);
+  });
+
+  it("excludes the pipeline, which isPlatformAdmin admits", () => {
+    expect(isPlatformAdmin({ role: "pipeline" })).toBe(true);
+    expect(isHumanPlatformAdmin({ role: "pipeline" })).toBe(false);
+  });
+
+  it.each(["member", "worker", "agent", "pending", ""])("excludes %s", (role) => {
+    expect(isHumanPlatformAdmin({ role })).toBe(false);
+  });
+
+  it.each([null, undefined])("excludes %s", (user) => {
+    expect(isHumanPlatformAdmin(user)).toBe(false);
   });
 });
 
