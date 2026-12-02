@@ -10,9 +10,11 @@
  *     fragment's fields every time it is spread, and every alias. This is the
  *     size, or "complexity", limit: it stops alias floods and fragment fan-out.
  *
- * `__typename` is not counted (clients add it everywhere), and neither are the
- * introspection fields `__schema` / `__type` and what is under them (codegen
- * and the docs build introspect; introspection is off in production anyway).
+ * A bare `__typename` is not counted (clients add it everywhere), and neither
+ * are the introspection fields `__schema` / `__type` and what is under them
+ * (codegen and the docs build introspect; introspection is off in production
+ * anyway). With an alias, each of them counts like any other field, so
+ * `t0: __typename t1: __typename …` cannot get past the field limit.
  *
  * The limits are set from every query in clear-mvp, clear-pipeline and
  * clear-mcp (see `QUERY_LIMITS`).
@@ -57,7 +59,10 @@ export function measureSelectionSet(
     for (const sel of set.selections) {
       if (sel.kind === Kind.FIELD) {
         const name = sel.name.value;
-        if (name === "__typename" || INTROSPECTION_FIELDS.has(name)) continue;
+        // Free only without an alias: repeats of a bare `__typename` merge
+        // into one response key, but `t0: __typename`, `t1: __typename`, …
+        // are a response entry each, so an aliased one counts like any field.
+        if (!sel.alias && (name === "__typename" || INTROSPECTION_FIELDS.has(name))) continue;
         const child = sel.selectionSet ? measure(sel.selectionSet) : { depth: 0, fields: 0 };
         depth = Math.max(depth, 1 + child.depth);
         fields += 1 + child.fields;

@@ -260,6 +260,8 @@ describe("expectedClientErrorCode", () => {
     "BAD_USER_INPUT",
     "PERSISTED_QUERY_NOT_FOUND",
     "PERSISTED_QUERY_NOT_SUPPORTED",
+    "QUERY_TOO_DEEP",
+    "QUERY_TOO_COMPLEX",
   ])("returns %s: the caller's error", (code) => {
     expect(expectedClientErrorCode(withCode(code))).toBe(code);
   });

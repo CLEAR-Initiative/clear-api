@@ -59,6 +59,12 @@ describe("measureSelectionSet", () => {
     });
   });
 
+  it("counts an aliased __typename or introspection field like any other", () => {
+    const aliases = Array.from({ length: 50 }, (_, i) => `t${i}: __typename`).join(" ");
+    expect(measure(`{ __typename ${aliases} }`).fields).toBe(50);
+    expect(measure("{ s: __schema { types { name } } }")).toEqual({ depth: 3, fields: 3 });
+  });
+
   it("expands fragments and inline fragments without adding depth", () => {
     expect(measure("{ a { ...F ... on T { d } } } fragment F on T { b { c } }")).toEqual({ depth: 3, fields: 4 });
   });
@@ -105,6 +111,12 @@ describe("queryLimitRule", () => {
     const [err] = errors(bomb, QUERY_LIMITS);
     expect(bomb.length).toBeLessThan(400);
     expect(err?.extensions).toMatchObject({ code: "QUERY_TOO_COMPLEX" });
+  });
+
+  it("refuses an alias flood of __typename", () => {
+    const flood = Array.from({ length: QUERY_LIMITS.maxFields + 1 }, (_, i) => `t${i}: __typename`).join(" ");
+    const [err] = errors(`{ ${flood} }`, QUERY_LIMITS);
+    expect(err?.extensions).toMatchObject({ code: "QUERY_TOO_COMPLEX", fields: QUERY_LIMITS.maxFields + 1 });
   });
 
   it("checks each operation of a document", () => {
