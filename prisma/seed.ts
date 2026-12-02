@@ -313,9 +313,12 @@ export async function seedLocations(): Promise<LocationMap> {
 const DEMO_PASSWORD = "password123";
 
 async function seed() {
-  if (env.NODE_ENV !== "development" && process.env.ALLOW_FULL_SEED !== "1") {
+  // Read the raw variable: env.NODE_ENV defaults to "development" when unset,
+  // and an unset environment must not allow a destructive seed.
+  const rawNodeEnv = process.env.NODE_ENV;
+  if (rawNodeEnv !== "development" && process.env.ALLOW_FULL_SEED !== "1") {
     throw new Error(
-      `Refusing the full seed with NODE_ENV=${env.NODE_ENV}: it deletes data and creates demo accounts ` +
+      `Refusing the full seed with NODE_ENV=${rawNodeEnv ?? "(unset)"}: it deletes data and creates demo accounts ` +
         "with known passwords. Set ALLOW_FULL_SEED=1 only for a throwaway database. " +
         "Use --locations for locations, or scripts/create-admin.ts for the admin.",
     );
