@@ -1,6 +1,6 @@
 import { GraphQLError } from "graphql";
 import type { Context } from "../context.js";
-import { isHumanPlatformAdmin, requireContentReader, requireNonWorkerContentReader } from "../utils/auth-guard.js";
+import { isPlatformAdmin, requireContentReader, requireNonWorkerContentReader } from "../utils/auth-guard.js";
 import { generateApiKey } from "../utils/api-key.js";
 
 export const apiKeyResolvers = {
@@ -77,9 +77,7 @@ export const apiKeyResolvers = {
         });
       }
 
-      // `isHumanPlatformAdmin`: revoking somebody else's key is credential
-      // management, not a data-scope question (clear #1846).
-      if (apiKey.userId !== user.id && !isHumanPlatformAdmin(user)) {
+      if (apiKey.userId !== user.id && !isPlatformAdmin(user)) {
         throw new GraphQLError("Insufficient permissions", {
           extensions: { code: "FORBIDDEN" },
         });
