@@ -14,13 +14,14 @@
  * (`NEXT_PUBLIC_LOGIE_BLOCKAGES_URL` → `fetch(url)`), mirroring the LogIE spike
  * route it replaces.
  *
- * Auth: any authenticated caller (session cookie or `Bearer sk_live_…`). This is
+ * Auth: any approved caller (session cookie or `Bearer sk_live_…`); pending accounts get 403. This is
  * app data for logged-in users, never a public ArcGIS proxy.
  */
 
 import { Router, type Request, type Response } from "express";
 import { prisma } from "../lib/prisma.js";
 import { resolveRequestAuth } from "../utils/request-auth.js";
+import { isApprovedRole } from "../utils/auth-guard.js";
 import {
   toBlockagesMapCollection,
   type StoredLogieMetadata,
@@ -36,6 +37,10 @@ router.get("/blockages", async (req: Request, res: Response) => {
   const { user } = await resolveRequestAuth(req.headers);
   if (!user) {
     res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  if (!isApprovedRole(user.role)) {
+    res.status(403).json({ error: "Your account is awaiting admin approval." });
     return;
   }
 
