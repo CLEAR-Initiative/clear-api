@@ -349,7 +349,14 @@ export async function safePost(input: SafePostInput): Promise<SafePostResult> {
     const left = targets.length - i;
     const budget = left > 1 ? Math.ceil(remaining / left) : remaining;
     try {
-      return await postOnce(send, protocol, optionsFor(targets[i]!.address), input.body, budget);
+      return await postOnce(
+        send,
+        protocol,
+        optionsFor(targets[i]!.address),
+        input.body,
+        budget,
+        deadline,
+      );
     } catch (e) {
       lastError = e;
       if (!(e instanceof NoResponseError) || left === 1) break;
@@ -390,17 +397,24 @@ async function withDeadline<T>(work: Promise<T>, deadline: number, what: string)
   }
 }
 
-/** One POST to one pinned address, bounded by `timeoutMs`. */
+/**
+ * One POST to one pinned address. `budgetMs` bounds the wait for response
+ * headers (this address's share of the time); once headers arrive, reading the
+ * body may use whatever is left of the overall `deadline`.
+ */
 function postOnce(
   send: RequestFn,
   protocol: "http:" | "https:",
   options: PinnedRequestOptions,
   body: string,
-  timeoutMs: number,
+  budgetMs: number,
+  deadline: number,
 ): Promise<SafePostResult> {
+  const started = Date.now();
   return new Promise<SafePostResult>((resolve, reject) => {
     let settled = false;
     let responded = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -410,6 +424,10 @@ function postOnce(
 
     const req = send(protocol, options, (res) => {
       responded = true;
+      // Headers are in, so no fallback from here: give the body the rest of
+      // the overall deadline, not just this address's share.
+      clearTimeout(timer);
+      timer = setTimeout(timeOut, Math.max(0, deadline - Date.now()));
       const chunks: Buffer[] = [];
       let received = 0;
       const done = () => {
@@ -431,13 +449,14 @@ function postOnce(
       res.on("close", done);
     });
 
-    const timer = setTimeout(() => {
+    const timeOut = () => {
       req.destroy(
         responded
-          ? new Error(`Request timed out after ${timeoutMs}ms`)
-          : new NoResponseError(`No response within ${timeoutMs}ms`),
+          ? new Error(`Request timed out after ${Date.now() - started}ms`)
+          : new NoResponseError(`No response within ${budgetMs}ms`),
       );
-    }, timeoutMs);
+    };
+    timer = setTimeout(timeOut, budgetMs);
 
     req.on("error", (e: NodeJS.ErrnoException) => {
       // A refused or unreachable address is a NoResponseError, so safePost

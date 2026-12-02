@@ -334,7 +334,9 @@ describe("safePost — over a real socket", () => {
  * A RequestFn stub scripted per call: "refuse" errors with ECONNREFUSED,
  * "hang" never answers, a number answers with that status.
  */
-function scriptedRequest(script: Array<"refuse" | "hang" | number>) {
+function scriptedRequest(
+  script: Array<"refuse" | "hang" | number | { status: number; bodyDelayMs: number }>,
+) {
   const calls: PinnedRequestOptions[] = [];
   const request: RequestFn = (_protocol, options, onResponse) => {
     const step = script[calls.length] ?? 200;
@@ -355,9 +357,12 @@ function scriptedRequest(script: Array<"refuse" | "hang" | number>) {
         setImmediate(() => req.emit("error", e));
         return;
       }
-      const res = Object.assign(new PassThrough(), { statusCode: step, headers: {} });
+      const status = typeof step === "number" ? step : step.status;
+      const res = Object.assign(new PassThrough(), { statusCode: status, headers: {} });
+      // Headers now; the body (if delayed) later.
       onResponse(res as unknown as http.IncomingMessage);
-      res.end("");
+      if (typeof step === "number") res.end("");
+      else setTimeout(() => res.end("done"), step.bodyDelayMs);
     };
     return req as unknown as http.ClientRequest;
   };
@@ -400,6 +405,22 @@ describe("safePost — deadline and address fallback", () => {
     const res = await safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 300, lookup: two, request });
     expect(res.status).toBe(200);
     expect(calls).toHaveLength(2);
+  });
+
+  it("lets a slow body use the whole remaining deadline once headers arrive", async () => {
+    // Three addresses and 300ms: the first gets a 100ms share for headers.
+    // Headers come at once, the body at 200ms: past the share, inside the deadline.
+    const { request, calls } = scriptedRequest([{ status: 200, bodyDelayMs: 200 }]);
+    const res = await safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 300, lookup: two, request });
+    expect(res).toEqual({ status: 200, snippet: "done" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("still fails a body that outlasts the overall deadline", async () => {
+    const { request } = scriptedRequest([{ status: 200, bodyDelayMs: 1000 }]);
+    await expect(
+      safePost({ url: "https://multi.example/", headers: {}, body: "{}", timeoutMs: 150, lookup: two, request }),
+    ).rejects.toThrow(/timed out/);
   });
 
   it("does not try another address once one has responded", async () => {
