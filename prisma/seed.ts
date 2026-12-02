@@ -307,7 +307,19 @@ export async function seedLocations(): Promise<LocationMap> {
 
 // ─── Full Seed ───────────────────────────────────────────────────────────────
 
+// The full seed deletes the data tables and creates demo accounts with known
+// (published) passwords. It runs only against a local development database,
+// or a throwaway one that opts in with ALLOW_FULL_SEED=1 (the clear-mvp e2e stack).
+const DEMO_PASSWORD = "password123";
+
 async function seed() {
+  if (env.NODE_ENV !== "development" && process.env.ALLOW_FULL_SEED !== "1") {
+    throw new Error(
+      `Refusing the full seed with NODE_ENV=${env.NODE_ENV}: it deletes data and creates demo accounts ` +
+        "with known passwords. Set ALLOW_FULL_SEED=1 only for a throwaway database. " +
+        "Use --locations for locations, or scripts/create-admin.ts for the admin.",
+    );
+  }
   console.log("Seeding database...\n");
 
   // ─── Clear existing data (dependency-safe order) ───────────────────────────
@@ -362,14 +374,14 @@ async function seed() {
     return user;
   }
 
-  const admin = await getOrCreateUser("Admin User", env.ADMIN_EMAIL, env.ADMIN_PASSWORD);
+  const admin = await getOrCreateUser("Admin User", env.ADMIN_EMAIL, env.ADMIN_PASSWORD ?? DEMO_PASSWORD);
   // Ensure admin has global admin role and verified email
   await prisma.user.update({
     where: { id: admin.id },
     data: { role: "admin", emailVerified: true },
   });
 
-  const analyst = await getOrCreateUser("Analyst User", "analyst@clearinitiative.io", "password123");
+  const analyst = await getOrCreateUser("Analyst User", "analyst@clearinitiative.io", DEMO_PASSWORD);
   // `analyst` is now a TEAM role, not a global one. This account carries the
   // global "member" role; its elevated, location-scoped powers come from a team
   // `analyst` membership assigned via the portal/invite flow (no team is seeded
@@ -379,7 +391,7 @@ async function seed() {
     data: { emailVerified: true, role: "member" },
   });
 
-  const viewer = await getOrCreateUser("Member User", "viewer@clearinitiative.io", "password123");
+  const viewer = await getOrCreateUser("Member User", "viewer@clearinitiative.io", DEMO_PASSWORD);
   // Set the "member" role explicitly. Creating users through the internal
   // adapter applies the model's new-user default role ("pending", from the
   // waitlist flow) rather than "member", so pin it to keep this a functional
@@ -393,7 +405,8 @@ async function seed() {
   // TEAM role, not a global one, so this user carries the global "member" role
   // for now; its team membership (with the emergency_response_manager role) is
   // assigned separately once a team exists.
-  // Distinct strong password (not the shared password123) for the ER-manager account.
+  // Fixed demo password: the clear-mvp e2e suite signs in with it. It is public
+  // like the others, which is why the full seed is guarded above.
   const emrPassword = "Emr#09bc64391b2c5cd30802a3f7372907a2";
   const emrUser = await getOrCreateUser(
     "Emergency Response Manager",
@@ -974,9 +987,9 @@ async function seed() {
   console.log("  5 user alerts, 3 feedbacks, 2 comments, 1 escalation");
   console.log("");
   console.log("Seed complete! Demo credentials:");
-  console.log(`  ${env.ADMIN_EMAIL}  / password123  (role: admin)`);
-  console.log("  analyst@clearinitiative.io      / password123  (role: member; team analyst TBD)");
-  console.log("  viewer@clearinitiative.io       / password123  (role: member)");
+  console.log(`  ${env.ADMIN_EMAIL}  / ${env.ADMIN_PASSWORD ? "<ADMIN_PASSWORD>" : DEMO_PASSWORD}  (role: admin)`);
+  console.log(`  analyst@clearinitiative.io      / ${DEMO_PASSWORD}  (role: member; team analyst TBD)`);
+  console.log(`  viewer@clearinitiative.io       / ${DEMO_PASSWORD}  (role: member)`);
   console.log(`  emr.user@clearinitiative.io     / ${emrPassword}  (role: member; team ERM TBD)`);
 }
 

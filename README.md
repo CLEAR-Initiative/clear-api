@@ -107,7 +107,9 @@ The server listens on `http://localhost:4000`:
 `bun run seed` loads sample locations, disaster types, data sources, demo organisations and demo
 accounts, including a global admin from `ADMIN_EMAIL` / `ADMIN_PASSWORD`. It **deletes existing
 locations, signals, events, alerts, organisations and related rows first** (users, sessions and API
-keys are kept), so run it only on a disposable local database. `bun run prisma/seed.ts --locations`
+keys are kept), so run it only on a disposable local database. It refuses to run unless `NODE_ENV=development`
+(or `ALLOW_FULL_SEED=1` for a throwaway database), because its demo passwords are public.
+`bun run prisma/seed.ts --locations`
 also **deletes all existing locations** and replaces them with the sample set; it does not top up a
 populated database.
 

@@ -3,6 +3,10 @@ import { prisma } from "../src/lib/prisma.js";
 import { env } from "../src/utils/env.js";
 
 async function createAdmin() {
+  if (!env.ADMIN_PASSWORD) {
+    console.error("ADMIN_PASSWORD is not set. Set a strong password in the environment and run again.");
+    process.exit(1);
+  }
   console.log("Creating admin user...");
   
   try {
@@ -38,7 +42,6 @@ async function createAdmin() {
 
     console.log(`✓ Admin user created successfully!`);
     console.log(`  Email: ${env.ADMIN_EMAIL}`);
-    console.log(`  Password: ${env.ADMIN_PASSWORD}`);
   } catch (error) {
     console.error("Error creating admin user:", error);
     process.exit(1);

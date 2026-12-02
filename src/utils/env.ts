@@ -207,9 +207,11 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().optional(),
   S3_ENDPOINT: z.string().optional(),
 
-  // Global admin seed (env overrides seed defaults)
+  // Global admin for prisma/seed.ts and scripts/create-admin.ts. No default
+  // password: create-admin requires it, and the seed falls back to a local
+  // demo password only in development.
   ADMIN_EMAIL: z.string().email().default("admin@clearinitiative.io"),
-  ADMIN_PASSWORD: z.string().min(8).default("password123"),
+  ADMIN_PASSWORD: z.string().min(8).optional(),
 
   // ─── Exponential CRM integration ─────────────────────────────────────
   // Used to push new signups into the prospects collection and to move
