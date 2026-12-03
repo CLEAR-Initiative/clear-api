@@ -1,12 +1,5 @@
 {
   "skills": {
-    "graphql-schema": {
-      "commit": "1490046f6e50c44b2658705264e7d0dbcbc64f80",
-      "computedHash": "0b256b74d90106da9be91b2d9bec3090e054fd9c6c11ce70be38f57a3de600ff",
-      "skillPath": "skills/graphql-schema/SKILL.md",
-      "source": "apollographql/skills",
-      "sourceType": "github"
-    },
     "prisma-cli": {
       "commit": "8bc720f16102b3acce16e789c027f19b26492e87",
       "computedHash": "4a318f2d0d8b5d2ab63919a7a3a4fd862a323be979fad8dbf27c6ecfb560654f",

@@ -29,7 +29,6 @@ Installed in `.agents/skills/` (linked from `.claude/skills/`) and pinned in `sk
 | Skill | Source | Commit | Licence | Use it for |
 |---|---|---|---|---|
 | `prisma-cli` | [`prisma/skills`](https://github.com/prisma/skills) | `8bc720f` | MIT | Prisma 7 CLI: `generate`, `migrate`, `db`, `validate`, `format` |
-| `graphql-schema` | [`apollographql/skills`](https://github.com/apollographql/skills) | `1490046` | MIT | Schema descriptions, nullability, and evolving the schema without breaking clients |
 
 Add or update one with `npx skills@latest add <source>@<name> -y -p`. This keeps `skills-lock.json` correct. Do not copy skill directories by hand, and do not edit the files under `.agents/skills/`: that breaks the hash in the lock file. Write an exception here instead.
 
@@ -42,16 +41,19 @@ House rules for `prisma-cli`:
 - **No `prisma dev`, `prisma init --db` or Prisma Postgres.** Tests that need a database use `bun run test:db` (PostGIS + pgvector).
 - **Never point a command at a dev or prod database URL** (`--url`, `--from-url`, `prisma studio`) unless asked.
 - The skill links to other Prisma skills (`prisma-orm-setup`, `prisma-compute`, `prisma-postgres-setup`) that are not installed. Ignore those links.
+- **A failed `migrate deploy`:** use `migrate resolve --applied` only when every change in the migration is already in the database. Otherwise undo any partial change, run `migrate resolve --rolled-back`, fix the migration, and deploy again. The skill's recipe always says `--applied`, which skips the missing statements.
 
-House rules for `graphql-schema`. Its general rules fit (describe every type and field, use `[T!]!` lists, add new arguments as nullable or with a default). Its conventions for IDs, pagination, errors and enums do not match clear-api, and the clients (clear-mvp, clear-pipeline, clear-mcp) depend on ours:
+The upstream licence (MIT) is in `.agents/licenses/prisma-skills.LICENSE`. It is kept outside the skill directory so the hash in `skills-lock.json` stays correct.
 
-- **IDs:** `id: String!` and `id: String!` arguments. No global base64 IDs, no `Node` interface.
-- **Pagination:** `*Page { items totalCount hasMore }` with `*PageInput { limit offset }`, or `first`/`after` with `endCursor` where a type already does that. No Relay connections.
-- **Errors:** throw `GraphQLError` with `extensions.code` `BAD_USER_INPUT`, `NOT_FOUND`, `FORBIDDEN` or `CONFLICT`. No union result types.
-- **Auth:** Better Auth REST endpoints and the guards in `src/utils/auth-guard.ts`. No login mutations, no `@auth` directive. Query limits come from `src/utils/query-limits.ts`.
-- **Never rename or retype an existing field, argument or enum value** (our enums are lowercase, for example `GlobalRole { member admin }`) to match the skill. That breaks clients.
+**Not installed**, both from `apollographql/skills` (commit `1490046`):
 
-**Not installed:** `apollo-server` from `apollographql/skills`. Its `allowed-tools` pre-approves `npm`, `npx` and `node` shell commands. Its plugin examples send every variable and header to Apollo GraphOS, send variables to the error tracker, and cache responses without the user in the key. It also has auth patterns that conflict with Better Auth. The code in `src/index.ts` and `src/plugins/` is the better guide.
+- `apollo-server` and `graphql-schema` both have `allowed-tools: Bash(npm:*) Bash(npx:*)` in their front matter. That lets an agent run package installs without a permission prompt, in a Bun repo. Do not install either while that line is there.
+- `apollo-server` also has plugin examples that send every variable and header to Apollo GraphOS, send variables to the error tracker, and cache responses without the user in the key. Its auth patterns conflict with Better Auth. `src/index.ts` and `src/plugins/` are the better guide.
+- `graphql-schema` also pushes conventions that clear-api does not use. If it is installed later, these clear-api conventions win, because clear-mvp, clear-pipeline and clear-mcp depend on them:
+  - **IDs:** `id: String!`. No global base64 IDs, no `Node` interface.
+  - **Pagination:** `*Page { items totalCount hasMore }` with `*PageInput { limit offset }`, or `first`/`after` with `endCursor` where a type already does that. No Relay connections.
+  - **Errors:** throw `GraphQLError` with `extensions.code` `BAD_USER_INPUT`, `NOT_FOUND`, `FORBIDDEN` or `CONFLICT`. No union result types.
+  - **Never rename or retype an existing field, argument or enum value.** Our enums are lowercase, for example `GlobalRole { member admin }`.
 
 ## Landing the Plane (Session Completion)
 
