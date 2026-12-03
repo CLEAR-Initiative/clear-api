@@ -15,6 +15,7 @@
 /src/utils/request-auth.ts         @positonic
 /src/utils/api-key.ts              @positonic
 /src/utils/location-scope.ts       @positonic
+/src/utils/signal-access.ts        @positonic
 /src/resolvers/auth.resolver.ts    @positonic
 /src/resolvers/apiKey.resolver.ts  @positonic
 /src/portal/roles.ts               @positonic

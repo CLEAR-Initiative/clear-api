@@ -222,6 +222,13 @@ jobs:
                 if (now.base.ref !== base) return skip(`the PR now targets \`${now.base.ref}\``);
                 if (now.draft) return skip('the PR is a draft');
                 if (now.labels.some(l => l.name === LABEL)) return skip(`the PR has the \`${LABEL}\` label`);
+                // An owner can withdraw an approval during the waits without moving the head,
+                // so read the reviews again right before every merge attempt.
+                const gapsNow = await codeOwnerGaps(number, sha);
+                if (gapsNow.length) {
+                  return skip(`protected paths need a code owner's approval on \`${short}\`: ${gapsNow.join('; ')}. ` +
+                    `After the approval, re-run with \`gh workflow run bot-greptile-automerge.yml -f pr=${number}\``);
+                }
                 try {
                   // Pinned to the reviewed commit: GitHub refuses the merge if the head has moved
                   // (409) or a required check hasn't passed (405).
@@ -272,6 +279,12 @@ jobs:
                 });
               const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
               const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+              // GitHub lists at most 3,000 files. A protected file past that limit would be
+              // missed, so an incomplete list fails closed.
+              const { data: prFiles } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+              if (files.length < prFiles.changed_files) {
+                return [`a code owner for all ${prFiles.changed_files} changed files (GitHub listed only ${files.length}; merge this PR by hand)`];
+              }
 
               const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
               const latest = new Map();
