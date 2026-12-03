@@ -115,85 +115,89 @@ export function createTranslationLoader(
   // parents", so we end up with O(entity_types) queries, not O(N).
   const queues = new Map<TranslatableEntityType, PendingRequest[]>();
 
-  function scheduleFlush(entityType: TranslatableEntityType) {
-    queueMicrotask(async () => {
-      const pending = queues.get(entityType);
-      if (!pending || pending.length === 0) return;
-      queues.delete(entityType); // drop the entry so a later-tick load starts a fresh batch
+  // Never rejects: a failed batch is passed to each waiter's reject.
+  async function flush(entityType: TranslatableEntityType) {
+    const pending = queues.get(entityType);
+    if (!pending || pending.length === 0) return;
+    queues.delete(entityType); // drop the entry so a later-tick load starts a fresh batch
 
-      // Dedupe ids before hitting Postgres — multiple resolvers asking
-      // for the same entity (e.g. Event.title + Event.description on the
-      // same row) collapse into one DB read.
-      const uniqueIds = [...new Set(pending.map((p) => p.entityId))];
+    // Dedupe ids before hitting Postgres — multiple resolvers asking
+    // for the same entity (e.g. Event.title + Event.description on the
+    // same row) collapse into one DB read.
+    const uniqueIds = [...new Set(pending.map((p) => p.entityId))];
 
-      try {
-        // Query via the typed FK column matching this entity type
-        // (event_id / crisis_id / location_id) instead of the
-        // polymorphic (entity_type, entity_id) pair. Hits the
-        // dedicated per-FK unique index (translations_<X>_id_locale_key)
-        // and lets Prisma's planner reason about the typed relation.
-        // The polymorphic columns stay populated as a fallback by
-        // upsertTranslations, but reads go through the typed path.
-        const fkColumn = TRANSLATION_FK[entityType];
-        const rows = await prisma.translations.findMany({
-          where: {
-            [fkColumn]: { in: uniqueIds },
-            locale,
-          },
-          select: { [fkColumn]: true, data: true },
-        });
+    try {
+      // Query via the typed FK column matching this entity type
+      // (event_id / crisis_id / location_id) instead of the
+      // polymorphic (entity_type, entity_id) pair. Hits the
+      // dedicated per-FK unique index (translations_<X>_id_locale_key)
+      // and lets Prisma's planner reason about the typed relation.
+      // The polymorphic columns stay populated as a fallback by
+      // upsertTranslations, but reads go through the typed path.
+      const fkColumn = TRANSLATION_FK[entityType];
+      const rows = await prisma.translations.findMany({
+        where: {
+          [fkColumn]: { in: uniqueIds },
+          locale,
+        },
+        select: { [fkColumn]: true, data: true },
+      });
 
-        const byId = new Map<string, TranslationData>();
-        for (const row of rows) {
-          // Pull whichever typed FK column matches this entity type —
-          // exactly one is populated per row (enforced by the CHECK
-          // constraint added in 20260617150000_add_translation_entity_relations).
-          const id = (row as Partial<Record<TranslationFkColumn, string | null>>)[fkColumn];
-          if (!id) continue;
-          // Prisma types `data` as JsonValue which is wider than what we
-          // know the pipeline writes. Cast at the loader boundary so
-          // resolvers see the narrower TranslationData consistently.
-          byId.set(id, row.data as TranslationData);
-        }
+      const byId = new Map<string, TranslationData>();
+      for (const row of rows) {
+        // Pull whichever typed FK column matches this entity type —
+        // exactly one is populated per row (enforced by the CHECK
+        // constraint added in 20260617150000_add_translation_entity_relations).
+        const id = (row as Partial<Record<TranslationFkColumn, string | null>>)[fkColumn];
+        if (!id) continue;
+        // Prisma types `data` as JsonValue which is wider than what we
+        // know the pipeline writes. Cast at the loader boundary so
+        // resolvers see the narrower TranslationData consistently.
+        byId.set(id, row.data as TranslationData);
+      }
 
-        // Visibility for the lazy-enqueue path: when a batch is partly or
-        // fully missing, the next thing in the logs is N
-        // translate_entity_task enqueues. Without this line you can't
-        // tell whether the pipeline is failing to persist (same misses
-        // every refresh) vs. a cold list view (different misses each
-        // refresh). Logs requested/found/missing rather than the full
-        // miss list to keep the line short for high-cardinality batches.
-        if (rows.length < uniqueIds.length) {
-          console.log(
-            `[translation-loader] locale=${locale} entityType=${entityType} requested=${uniqueIds.length} found=${rows.length} missing=${uniqueIds.length - rows.length}`,
-          );
-        }
+      // Visibility for the lazy-enqueue path: when a batch is partly or
+      // fully missing, the next thing in the logs is N
+      // translate_entity_task enqueues. Without this line you can't
+      // tell whether the pipeline is failing to persist (same misses
+      // every refresh) vs. a cold list view (different misses each
+      // refresh). Logs requested/found/missing rather than the full
+      // miss list to keep the line short for high-cardinality batches.
+      if (rows.length < uniqueIds.length) {
+        console.log(
+          `[translation-loader] locale=${locale} entityType=${entityType} requested=${uniqueIds.length} found=${rows.length} missing=${uniqueIds.length - rows.length}`,
+        );
+      }
 
-        for (const req of pending) {
-          const value = byId.get(req.entityId) ?? null;
-          if (value === null && onMissing) {
-            // Fire the miss hook for each unseen (type, id). Wrapped
-            // in try/catch so a misbehaving hook can't poison the
-            // batch's resolvers.
-            const key = `${entityType}:${req.entityId}`;
-            if (!reportedMisses.has(key)) {
-              reportedMisses.add(key);
-              try {
-                onMissing(entityType, req.entityId);
-              } catch {
-                // Swallow — caller is responsible for its own errors.
-              }
+      for (const req of pending) {
+        const value = byId.get(req.entityId) ?? null;
+        if (value === null && onMissing) {
+          // Fire the miss hook for each unseen (type, id). Wrapped
+          // in try/catch so a misbehaving hook can't poison the
+          // batch's resolvers.
+          const key = `${entityType}:${req.entityId}`;
+          if (!reportedMisses.has(key)) {
+            reportedMisses.add(key);
+            try {
+              onMissing(entityType, req.entityId);
+            } catch {
+              // Swallow — caller is responsible for its own errors.
             }
           }
-          req.resolve(value);
         }
-      } catch (err) {
-        // One failed batch shouldn't crash N parallel resolvers; surface
-        // the error to each waiter and let the resolver fall through to
-        // its canonical column.
-        for (const req of pending) req.reject(err);
+        req.resolve(value);
       }
-    });
+    } catch (err) {
+      // One failed batch shouldn't crash N parallel resolvers; surface
+      // the error to each waiter and let the resolver fall through to
+      // its canonical column.
+      for (const req of pending) req.reject(err);
+    }
+  }
+
+  function scheduleFlush(entityType: TranslatableEntityType) {
+    // Fire-and-forget on purpose: flush() routes its errors to the waiters.
+    queueMicrotask(() => void flush(entityType));
   }
 
   return {

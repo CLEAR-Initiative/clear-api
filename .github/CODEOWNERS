@@ -31,3 +31,7 @@
 /CLAUDE.md                         @positonic
 /.claude/                          @positonic
 /.agents/                          @positonic
+
+# ESLint bulk suppressions: the count may only go down. Re-running
+# `eslint --suppress-rule` could raise it, so an owner must approve.
+/eslint-suppressions.json          @positonic @Prajjawalk

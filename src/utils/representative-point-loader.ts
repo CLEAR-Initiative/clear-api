@@ -33,21 +33,25 @@ export function createRepresentativePointLoader(
   const queue: Pending[] = [];
   let scheduled = false;
 
+  // Never rejects: a failed batch is passed to each waiter's reject.
+  async function flush() {
+    scheduled = false;
+    const pending = queue.splice(0);
+    if (pending.length === 0) return;
+    const eventIds = [...new Set(pending.map((p) => p.eventId))];
+    try {
+      const byEvent = await batchResolve(prisma, locale, eventIds);
+      for (const p of pending) p.resolve(byEvent.get(p.eventId) ?? null);
+    } catch (err) {
+      for (const p of pending) p.reject(err);
+    }
+  }
+
   function schedule() {
     if (scheduled) return;
     scheduled = true;
-    queueMicrotask(async () => {
-      scheduled = false;
-      const pending = queue.splice(0);
-      if (pending.length === 0) return;
-      const eventIds = [...new Set(pending.map((p) => p.eventId))];
-      try {
-        const byEvent = await batchResolve(prisma, locale, eventIds);
-        for (const p of pending) p.resolve(byEvent.get(p.eventId) ?? null);
-      } catch (err) {
-        for (const p of pending) p.reject(err);
-      }
-    });
+    // Fire-and-forget on purpose: flush() routes its errors to the waiters.
+    queueMicrotask(() => void flush());
   }
 
   return {
