@@ -8,7 +8,7 @@
 //
 // Run by .github/workflows/check.yml with the PR body in $PR_BODY. Tests:
 //   node --test .github/scripts/check-manual-deploy-steps.test.mjs
-// The same file lives in clear-api and clear-pipeline; keep them in step.
+// The same file lives in clear-api, clear-mvp and clear-pipeline; keep them in step.
 
 const HEADING = /^(#{2,6})[ \t]*manual deploy steps[ \t]*$/i;
 // A fence opens with 3+ backticks or tildes and closes only with the same
