@@ -243,6 +243,8 @@ and a `- [ ] prod` checkbox, and a link to the ticket that tracks the prod step.
 the section is blank. You own each step until prod is ticked. Prefer code to a manual step: a row
 that code looks up by name ships as a migration, not only in `prisma/seed.ts`.
 
+If a PR into `dev` is opened without the section (`gh pr create --body` skips the template), `pr-body.yml` adds an empty one and comments. Write exactly `None` when nothing is done by hand; a reason that names `dev`, `prod` or `staging` is read as a step.
+
 ### Shipping to prod
 
 A `dev -> prod` sync PR is the release. Open it and leave the description alone:
