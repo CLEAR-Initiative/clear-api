@@ -9,7 +9,9 @@ dist
 /coverage
 .DS_Store
 
-/.claude
+# Local Claude state (worktrees, settings) stays out; the project skill links in .claude/skills are tracked
+/.claude/*
+!/.claude/skills/
 .exponential/
 
 ven_agesex_structures_2026_CN_100m_R2025A_v1
