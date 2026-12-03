@@ -169,5 +169,14 @@ const shutdown = async () => {
   process.exit(0);
 };
 
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+// A signal handler cannot await, so catch here: a failed stop must not
+// become an unhandled rejection that leaves the process half shut down.
+const onSignal = () => {
+  shutdown().catch((err: unknown) => {
+    console.error("[shutdown] failed", err);
+    process.exit(1);
+  });
+};
+
+process.on("SIGTERM", onSignal);
+process.on("SIGINT", onSignal);
