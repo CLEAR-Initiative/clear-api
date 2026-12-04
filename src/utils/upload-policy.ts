@@ -45,6 +45,34 @@ export const UPLOAD_CONTENT_TYPES: ReadonlySet<string> = new Set([
 /** Types the API-key path (the pipeline archiving source PDFs) may upload. */
 export const SOURCE_UPLOAD_CONTENT_TYPES: ReadonlySet<string> = new Set(["application/pdf"]);
 
+/**
+ * Types stored as sent for ground-tier media (`/api/ground/upload`,
+ * `/api/ground/media`): what a person may upload, plus the audio types
+ * WhatsApp voice notes and forwarded audio arrive as.
+ *
+ * Ground media is consented field data, so a file of another type is not
+ * refused: it is stored as `application/octet-stream` (see
+ * `storedGroundContentType`), which a browser downloads and never renders.
+ */
+export const GROUND_MEDIA_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  ...UPLOAD_CONTENT_TYPES,
+  "audio/ogg",
+  "audio/opus",
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/aac",
+  "audio/amr",
+  "audio/webm",
+]);
+
+/** The ContentType to store a ground media file under: its normalised type
+ *  when allowed, else `application/octet-stream`. */
+export function storedGroundContentType(mimetype: string | null | undefined): string {
+  return isAllowedContentType(mimetype, GROUND_MEDIA_CONTENT_TYPES)
+    ? normaliseMimeType(mimetype)
+    : "application/octet-stream";
+}
+
 /** Normalise a client-sent MIME type: lowercase, parameters dropped
  *  (`text/plain; charset=utf-8` → `text/plain`). */
 export function normaliseMimeType(mimetype: string | null | undefined): string {

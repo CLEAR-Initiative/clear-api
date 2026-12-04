@@ -36,12 +36,20 @@
  * logged.
  *
  * Limits mirror the export upload route: 50 MB per file.
+ *
+ * Order, as in routes/upload.ts: a rate limit per client address, then
+ * auth and role from the request headers, and only then multer, so no body
+ * byte is read for a caller who may not upload. The file's content type is
+ * stored only when GROUND_MEDIA_CONTENT_TYPES allows it, else as
+ * `application/octet-stream` (see utils/upload-policy.ts).
  */
 
 import { Router, type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { prisma } from "../lib/prisma.js";
-import { resolveRequestAuth } from "../utils/request-auth.js";
+import { resolveRequestAuthOnce } from "../utils/request-auth.js";
+import { preAuthLimit } from "../utils/rate-limit.js";
+import { storedGroundContentType } from "../utils/upload-policy.js";
 import { storeGroundMedia } from "../services/ground-media.js";
 import { uploadBufferToS3, s3ObjectExists } from "../services/s3.js";
 
@@ -55,6 +63,23 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE, files: 1 },
 });
+
+async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { user } = await resolveRequestAuthOnce(req);
+    if (!user) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    if (!GROUND_MEDIA_ROLES.has(user.role ?? "")) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
 
 function uploadSingle(req: Request, res: Response, next: NextFunction): void {
   upload.single("file")(req, res, (err: unknown) => {
@@ -70,18 +95,8 @@ function uploadSingle(req: Request, res: Response, next: NextFunction): void {
   });
 }
 
-router.post("/", uploadSingle, async (req, res) => {
+router.post("/", preAuthLimit("ground-media"), authenticate, uploadSingle, async (req, res) => {
   try {
-    const { user } = await resolveRequestAuth(req.headers);
-    if (!user) {
-      res.status(401).json({ error: "Unauthorized" });
-      return;
-    }
-    if (!GROUND_MEDIA_ROLES.has(user.role ?? "")) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-
     const body = (req.body ?? {}) as Record<string, unknown>;
     const groundSourceId = typeof body.groundSourceId === "string" ? body.groundSourceId : "";
     const groupJid = typeof body.groupJid === "string" ? body.groupJid : "";
@@ -110,7 +125,7 @@ router.post("/", uploadSingle, async (req, res) => {
       file: {
         originalname: file.originalname,
         buffer: file.buffer,
-        mimetype: file.mimetype,
+        mimetype: storedGroundContentType(file.mimetype),
       },
       storeObject: uploadBufferToS3,
       objectExists: s3ObjectExists,
