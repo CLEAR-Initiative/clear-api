@@ -1,0 +1,31 @@
+# Dependabot version updates for the GitHub Actions this repo uses.
+#
+# Every third-party action is pinned to a commit SHA with its release in a
+# comment (`uses: owner/action@<sha> # v1.2.3`). Dependabot bumps the SHA and
+# the comment together, so the pins do not fall behind on fixes.
+#
+# - "/" covers .github/workflows; "/.github/actions/*" covers our composite actions.
+# - cooldown: a new release waits 7 days before Dependabot proposes it, so a
+#   compromised release is more likely to be caught before it reaches us.
+# - Minor and patch updates come as one grouped PR a week; each major update
+#   comes as its own PR, because a major can change behaviour.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    commit-message:
+      prefix: ci
+    open-pull-requests-limit: 5
