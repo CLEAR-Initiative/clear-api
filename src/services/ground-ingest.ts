@@ -29,6 +29,7 @@ import {
   withExternalIds,
 } from "./whatsapp-export.js";
 import { detectLanguage } from "../utils/language-detect.js";
+import { safeExtension } from "../utils/upload-policy.js";
 
 export interface GroundMessageCreate {
   groundSourceId: string;
@@ -93,8 +94,8 @@ export function groundMediaKey(
   buffer: Buffer,
 ): string {
   const sha256 = createHash("sha256").update(buffer).digest("hex");
-  const dotIndex = originalname.lastIndexOf(".");
-  const ext = dotIndex > 0 ? originalname.slice(dotIndex + 1).toLowerCase() : "";
+  // 1–10 lowercase letters or digits, else none: keeps separators and odd bytes out of the key.
+  const ext = safeExtension(originalname);
   return `ground/${groundSourceId}/${sha256}${ext ? `.${ext}` : ""}`;
 }
 
