@@ -54,5 +54,10 @@ asks for `translation`.
   the lake is rebuilt (ADR-0023), so the translations stay attached.
 - clear-api adds a Signal to the translation queue when it stores the Signal.
   The drain does not.
+- A revision that changes a Signal's `title` or `description` adds the Signal
+  to the queue again. `translation` returns a Signal Translation only when its
+  stored `sourceHashes` match the Signal's current text, and null otherwise.
+  The queue keeps work for the current text until a translation of that text
+  is stored: a translation of earlier text does not clear it.
 - Do not "fix" `Signal.title` to follow the reader's language. Change this ADR
   first.
