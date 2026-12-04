@@ -120,6 +120,22 @@ function sentinelPrisma(touched: string[]) {
  * the schema with graphql's CJS build, and the ESM predicates reject its
  * types as "from another module or realm".
  */
+/**
+ * Input fields the probe must NOT synthesise, because they are mutually
+ * exclusive with a sibling it does synthesise.
+ *
+ * `placeholder` builds a MAXIMAL input — every field filled — which stops
+ * being a *valid* input once two fields exclude each other. `severities`
+ * conflicts with `severityMin`/`severityMax` (clear #1784), so a maximal
+ * input is rejected with BAD_USER_INPUT before the resolver reaches the
+ * database, and these tests assert that it reaches the database.
+ *
+ * Dropping the field rather than loosening the assertion keeps the test
+ * honest: it still proves the worker role gets through to Prisma, which is the
+ * security property it exists for.
+ */
+const MUTUALLY_EXCLUSIVE_FIELDS = new Set(["severities"]);
+
 function placeholder(type: GraphQLInputType, depth = 0): unknown {
   const sdl = String(type);
   if ("ofType" in type && sdl.endsWith("!")) return placeholder(type.ofType, depth);
@@ -127,7 +143,9 @@ function placeholder(type: GraphQLInputType, depth = 0): unknown {
   if ("getFields" in type) {
     if (depth > 4) return {};
     return Object.fromEntries(
-      Object.values((type as GraphQLInputObjectType).getFields()).map((f) => [f.name, placeholder(f.type, depth + 1)]),
+      Object.values((type as GraphQLInputObjectType).getFields())
+        .filter((f) => !MUTUALLY_EXCLUSIVE_FIELDS.has(f.name))
+        .map((f) => [f.name, placeholder(f.type, depth + 1)]),
     );
   }
   if ("getValues" in type) return (type as GraphQLEnumType).getValues()[0]!.value;

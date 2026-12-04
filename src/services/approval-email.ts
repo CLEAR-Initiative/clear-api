@@ -8,6 +8,7 @@
 
 import { env } from "../utils/env.js";
 import { getEmailProvider, templates } from "./messaging/index.js";
+import { piiRef, redactEmails } from "../utils/log-redact.js";
 
 /** Where approval sends the user: the API Keys section that approval
  *  unlocks. `env.BETTER_AUTH_URL` is normalised to a bare origin on load,
@@ -53,7 +54,9 @@ export async function sendApprovalEmail(
     return { ok: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    console.error(`[approveUser] approval email failed for ${input.email}: ${reason}`);
+    console.error(
+      `[approveUser] approval email failed for ${piiRef(input.email)}: ${redactEmails(reason, input.email)}`,
+    );
     return { ok: false, reason };
   } finally {
     clearTimeout(timer);

@@ -21,12 +21,15 @@ jobs:
     # from another branch would publish that branch's code as :prod. Only ever
     # tag/build from the prod branch.
     if: github.ref == 'refs/heads/prod'
+    # The prod environment has a required reviewer, so a prod image is built
+    # and tagged only after a person approves this run.
+    environment: prod
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Idempotent: a re-run of a failed build reuses the version tag this commit
       # already has instead of allocating the next one and orphaning the previous

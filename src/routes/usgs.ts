@@ -17,13 +17,14 @@
  * are REST. The FE BFF proxies `/api/usgs/earthquakes`; prod must never call
  * `earthquake.usgs.gov` from the browser.
  *
- * Auth: any authenticated caller (session cookie or `Bearer sk_live_…`). App
+ * Auth: any approved caller (session cookie or `Bearer sk_live_…`); pending accounts get 403. App
  * data for logged-in users, never a public USGS proxy.
  */
 
 import { Router, type Request, type Response } from "express";
 import { prisma } from "../lib/prisma.js";
 import { resolveRequestAuth } from "../utils/request-auth.js";
+import { isApprovedRole } from "../utils/auth-guard.js";
 import {
   toSeismicMapCollection,
   type StoredUsgsMetadata,
@@ -38,6 +39,10 @@ router.get("/earthquakes", async (req: Request, res: Response) => {
   const { user } = await resolveRequestAuth(req.headers);
   if (!user) {
     res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  if (!isApprovedRole(user.role)) {
+    res.status(403).json({ error: "Your account is awaiting admin approval." });
     return;
   }
 

@@ -12,6 +12,7 @@
 
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { signWebhookRequest } from "./sign.js";
+import { safePost, sanitizeSnippet } from "./safe-target.js";
 
 /** Backoff schedule (ms) for attempts 1..5. `attemptNumber` is the just-
  * completed failing attempt; we look up `BACKOFF_MS[attemptNumber]` to
@@ -109,26 +110,25 @@ export async function attemptDelivery(
   let error: string | null = null;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      const res = await fetch(subscription.targetUrl, {
-        method: "POST",
-        headers,
-        body,
-        signal: controller.signal,
-      });
-      responseStatus = res.status;
-      // Cap stored body at 8 KiB — enough to see what the target said
-      // without letting a chatty error page blow up our storage.
-      const text = await res.text();
-      responseBody = text.length > 8192 ? text.slice(0, 8192) + "…[truncated]" : text;
-    } finally {
-      clearTimeout(timer);
+    // Pinned to one checked address, no redirects, short sanitised snippet —
+    // see safe-target.ts. Team-configured (`clear_alert`) targets must be
+    // public; platform-admin GlitchTip targets may be private (e.g.
+    // http://localhost in dev).
+    const res = await safePost({
+      url: subscription.targetUrl,
+      headers,
+      body,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      allowPrivate: subscription.source !== "clear_alert",
+    });
+    responseStatus = res.status;
+    responseBody = res.snippet;
+    if (res.status >= 300 && res.status < 400) {
+      error = `Redirect (HTTP ${res.status}) not followed`;
     }
   } catch (e) {
-    // Network error, DNS failure, TLS error, timeout — all end up here.
-    error = e instanceof Error ? e.message : String(e);
+    // Blocked target, network error, DNS failure, TLS error, timeout.
+    error = sanitizeSnippet(e instanceof Error ? e.message : String(e));
   }
 
   const succeeded = responseStatus !== null && responseStatus >= 200 && responseStatus < 300;

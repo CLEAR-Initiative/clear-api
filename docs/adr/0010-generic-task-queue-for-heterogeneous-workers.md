@@ -265,3 +265,81 @@ clear-api `dev`, so clear-mvp must stop calling the removed fields first.
 5. clear-mcp refreshes its `schema.graphql` snapshot once that reaches staging.
 6. Later, and only on an explicit decision since it deletes who-decided-what history: drop
    `impact_priors` with `Event.impactPriors` and `eventImpactPriors`.
+
+## Amendment (2026-11-28): a second kind, place research
+
+Decision D-0296 (accepted on 28 Nov 2026), Exponential
+[#1717](https://www.exponential.im/w/clear/products/clear/tickets/1717). Slice
+[#1722](https://www.exponential.im/w/clear/products/clear/tickets/1722) adds the kind, the request
+and the completion. ADR-0019 has the place-name side.
+
+- **The second kind is `place_name.locate.web`.** A Worker researches one unresolved place name
+  on the web and in open datasets, and proposes a point with sources. The kind is outside the
+  impact-prior family: one Task per subject, no fan-out, no entry in `TASK_IMPACT_PRIOR_KINDS`.
+- **A new subject type: `unresolved_place_name`.** The subject is a row of the Places queue
+  (ADR-0019). `tasks_open_subject_uk` already allows one PENDING or LEASED Task per kind and
+  subject, so one row has at most one open Task. No new index.
+- **`requestPlaceNameResearch(id)` is the trigger.** It follows the queue's decider rule: a
+  platform admin for any row, a team admin for a row inside the team's area. The row must be
+  `open` or `ambiguous`. A request while a Task is open returns that Task. The per-requester
+  daily cap (`TASK_REQUEST_DAILY_CAP`) counts these requests with the enrichment requests.
+- **The payload carries what the Worker cannot read.** The `worker` role cannot read the Places
+  queue. The payload has the name, the Arabic name, the country code, the state's id and name,
+  and the ids of up to 10 of the newest Signals of the row.
+- **The typed result is a place proposal** (`place_name_proposals`), one row per completed Task.
+  This is the rule above: a typed result lives beside the object it enriches, and the Task keeps
+  the raw output for audit. `completeTask` takes a `place` input for this kind only, as it takes
+  `cases` for `event.impact_prior.web` only. `Task.outcome` is the proposal's outcome: `found`,
+  `not_found` or `not_a_place`.
+- **clear-api refuses a point outside the row's country.** The completion fails with
+  BAD_USER_INPUT (`POINT_OUTSIDE_COUNTRY`). Nothing is stored and the Task stays LEASED. The
+  Worker corrects the point or fails the Task.
+- **The `worker` role's write scope grows by one thing:** a place proposal on a Task that it
+  holds. It writes this through `completeTask`, so the set of mutations it can call does not
+  change. `tests/schema/worker-write-scope.test.ts` stays the guard. The Worker never resolves a
+  name, never writes an alias and never moves a Signal.
+- **The origin `rule` comes into use.** A Task that a rule creates has no requester. The slice
+  that adds the automatic rule is
+  [#1726](https://www.exponential.im/w/clear/products/clear/tickets/1726).
+- **A place research Task notifies nobody.** A decider reads the result on the queue row. Most
+  of these Tasks will have no requester, so the fan-out would reach every platform admin for
+  each name.
+- **`task(id)` follows the queue's rule for this kind.** The payload holds queue data, and the
+  Places queue is for deciders only. A place research Task is read by the Workers, by its
+  requester and by the deciders of its row. All other readers get FORBIDDEN.
+- **The request locks the row.** The Task is created in a transaction that locks the queue row
+  and reads its status again. A row that a decider closes in between gets no Task.
+- **Release order.** GraphQL rejects a document that declares a variable of an unknown type.
+  clear-api ships `PlaceProposalInput` first. clear-mcp then declares `$place` in its
+  `completeTask` document and is released. clear-worker-routine then pins that release.
+
+## Amendment (2026-11-28): the origin `rule` is in use; a closed subject cancels its Task
+
+Exponential [#1726](https://www.exponential.im/w/clear/products/clear/tickets/1726). Decided with
+James on 28 Nov 2026: threshold 3 Signals, cap 10 per day, both configuration.
+
+- **The origin `rule` is now in use.** clear-api creates a `place_name.locate.web` Task with no
+  person asking. Such a Task has no requester and no team. Until now each Task had the origin
+  `user` or `api`.
+- **The rule.** A row of the Places queue is due when it is `open`, its signal count is at or
+  above `PLACE_RESEARCH_AUTO_MIN_SIGNALS`, it has no open Task of this kind, it has no place
+  proposal, and it never had an automatic Task. The rule asks once per row. A person can ask
+  again with `requestPlaceNameResearch`. With no value for the threshold, the rule is off.
+- **The cap.** At most `PLACE_RESEARCH_AUTO_DAILY_CAP` automatic Tasks (default 10) are created
+  per UTC day. A request by a person does not count, and the rule does not count against a
+  person's cap. Rows over the cap wait. They get their Task on a later day with no new Signal,
+  the row with the most Signals first.
+- **There is no scheduler.** `claimTasks` for this kind tops the queue up first, from the rows
+  that are due, and then leases. A rule that ran only in `recordUnresolvedPlaceName` could not
+  serve the rows that waited over the cap. An advisory lock makes two claims at once spend the
+  cap once. A failure of the top-up is logged and does not fail the claim.
+- **No activity-log row for an automatic Task.** That log records what a person did. The Task
+  itself is the record.
+- **A closed subject cancels its Task.** When a decider closes a queue row (`resolved` or
+  `not_a_place`), the transaction that closes it also cancels the row's open Task: PENDING goes
+  to CANCELLED, and LEASED gets a cancel request that the Worker sees at its next heartbeat,
+  completion or failure. This holds for a resolve, for a new alias that closes the row, and for
+  a Task that a person requested. An `ambiguous` row stays resolvable and keeps its Task.
+- **A completion for a closed row is cancelled** and stores no proposal, also when the Task has
+  no cancel request.
+

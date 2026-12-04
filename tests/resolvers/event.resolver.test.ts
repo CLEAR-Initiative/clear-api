@@ -112,6 +112,8 @@ function buildContext(
   const prismaWithTx = {
     $transaction: (fn: (tx: unknown) => unknown) => fn(prismaWithTx),
     disasterTypes: { count: vi.fn().mockResolvedValue(1) },
+    // A person's decision is recorded with the write (ADR-0024).
+    decisionRecords: { create: vi.fn().mockResolvedValue({ id: "dr1" }) },
     ...prisma,
   };
   return {
@@ -623,6 +625,36 @@ describe("Mutation.updateEvent", () => {
     expect(update.mock.calls[1][0].data.validTo).toBeUndefined();
   });
 
+  it("clears startedAt on an explicit null, and leaves it alone when absent", async () => {
+    // It used to coerce any falsy value to `undefined`, which Prisma omits —
+    // so an onset could not be cleared at all and the write silently did
+    // nothing. The alert gate reads `startedAt`, so an invented onset the
+    // pipeline later rejects would keep a recent event from ever alerting
+    // (clear #1732).
+    const update = vi.fn().mockResolvedValue({ id: "e1" });
+    const ctx = buildContext(ADMIN, {
+      events: { findUnique: vi.fn().mockResolvedValue({ id: "e1" }), update, updateMany: vi.fn() },
+    });
+
+    await updateEvent(null, { id: "e1", input: { startedAt: null } }, ctx);
+    expect(update.mock.calls[0][0].data.startedAt).toBeNull();
+
+    await updateEvent(null, { id: "e1", input: { title: "New" } }, ctx);
+    expect(update.mock.calls[1][0].data.startedAt).toBeUndefined();
+  });
+
+  it("sets a startedAt it is given", async () => {
+    const update = vi.fn().mockResolvedValue({ id: "e1" });
+    const ctx = buildContext(ADMIN, {
+      events: { findUnique: vi.fn().mockResolvedValue({ id: "e1" }), update, updateMany: vi.fn() },
+    });
+    const onset = "2026-05-01T00:00:00.000Z";
+
+    await updateEvent(null, { id: "e1", input: { startedAt: onset } }, ctx);
+
+    expect(update.mock.calls[0][0].data.startedAt).toEqual(new Date(onset));
+  });
+
   it("widens the signal-time bounds with conditional updateMany, never in the main update", async () => {
     const update = vi.fn().mockResolvedValue({ id: "e1" });
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
@@ -711,29 +743,31 @@ describe("Mutation.escalateEvent", () => {
 
   it("skips alert creation when a published alert already exists, but still upserts the escalation", async () => {
     const alertsCreate = vi.fn();
-    const upsert = vi.fn().mockResolvedValue({ id: "esc1" });
+    // The escalation is insert-or-keep (createMany skipDuplicates), then read back.
+    const upsert = vi.fn().mockResolvedValue({ count: 1 });
     const ctx = buildContext(ADMIN, {
       events: { findUnique: vi.fn().mockResolvedValue({ id: "e1", types: ["flood"], originId: null, destinationId: null, locationId: null }) },
       alerts: { findFirst: vi.fn().mockResolvedValue({ id: "a1" }), create: alertsCreate },
-      eventEscaladedByUsers: { upsert },
+      eventEscaladedByUsers: { createMany: upsert, findUniqueOrThrow: vi.fn().mockResolvedValue({ id: "esc1" }) },
     });
     const result = await escalateEvent(null, { eventId: "e1", userId: "u9" }, ctx);
     expect(alertsCreate).not.toHaveBeenCalled();
     expect(upsert).toHaveBeenCalledOnce();
-    expect(upsert.mock.calls[0][0].where).toEqual({ userId_eventId: { userId: "u9", eventId: "e1" } });
+    expect(upsert.mock.calls[0][0]).toMatchObject({ data: [{ userId: "u9", eventId: "e1" }], skipDuplicates: true });
     expect(result).toEqual({ id: "esc1" });
   });
 
   it("creates an alert when none exists, then skips fan-out when the event has no locations", async () => {
     const alertsCreate = vi.fn().mockResolvedValue({ id: "a-new" });
-    const upsert = vi.fn().mockResolvedValue({ id: "esc1" });
+    // The escalation is insert-or-keep (createMany skipDuplicates), then read back.
+    const upsert = vi.fn().mockResolvedValue({ count: 1 });
     const locationsFindMany = vi.fn();
     const ctx = buildContext(ADMIN, {
       // No location ids → fan-out branch is skipped entirely.
       events: { findUnique: vi.fn().mockResolvedValue({ id: "e1", types: ["flood"], originId: null, destinationId: null, locationId: null }) },
       alerts: { findFirst: vi.fn().mockResolvedValue(null), create: alertsCreate },
       locations: { findMany: locationsFindMany },
-      eventEscaladedByUsers: { upsert },
+      eventEscaladedByUsers: { createMany: upsert, findUniqueOrThrow: vi.fn().mockResolvedValue({ id: "esc1" }) },
     });
     await escalateEvent(null, { eventId: "e1", userId: "u9" }, ctx);
     expect(alertsCreate).toHaveBeenCalledWith({ data: { eventId: "e1", status: "published" } });
@@ -756,12 +790,13 @@ describe("Mutation.escalateEvent", () => {
 
   it("escalates an event with no classified types (no NRC signal to block on)", async () => {
     const alertsCreate = vi.fn().mockResolvedValue({ id: "a-new" });
-    const upsert = vi.fn().mockResolvedValue({ id: "esc1" });
+    // The escalation is insert-or-keep (createMany skipDuplicates), then read back.
+    const upsert = vi.fn().mockResolvedValue({ count: 1 });
     const count = vi.fn().mockResolvedValue(0);
     const ctx = buildContext(ADMIN, {
       events: { findUnique: vi.fn().mockResolvedValue({ id: "e1", types: [], originId: null, destinationId: null, locationId: null }) },
       alerts: { findFirst: vi.fn().mockResolvedValue(null), create: alertsCreate },
-      eventEscaladedByUsers: { upsert },
+      eventEscaladedByUsers: { createMany: upsert, findUniqueOrThrow: vi.fn().mockResolvedValue({ id: "esc1" }) },
       disasterTypes: { count },
     });
     await escalateEvent(null, { eventId: "e1", userId: "u9" }, ctx);

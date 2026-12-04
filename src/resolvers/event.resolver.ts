@@ -2,7 +2,7 @@ import { GraphQLError } from "graphql";
 import { eventLink } from "../utils/event-link.js";
 import type { Context } from "../context.js";
 import type { InputJsonValue } from "../generated/prisma/internal/prismaNamespace.js";
-import { isPlatformAdmin, requireContentReader, requireRole, requireTeamContentWriter, requireAdminOrTeamAnalystForLocations } from "../utils/auth-guard.js";
+import { isPlatformAdmin, requireContentReader, requireRole, requireTeamContentWriter, requireAdminOrTeamAnalystForLocations, isPipelineRole } from "../utils/auth-guard.js";
 import { canReadSignal, withSignalScope } from "../utils/signal-access.js";
 import { logActivity } from "../utils/activity-log.js";
 import { logEventChange } from "../utils/event-log.js";
@@ -49,6 +49,8 @@ import {
   localizeLocationNames,
   pickLocalizedName,
 } from "../utils/alert-email-helpers.js";
+import { isPipelineCaller } from "../utils/pipeline-caller.js";
+import { recordDecisionIfPerson } from "../services/decision-records.js";
 
 type DateAccuracy = "DAY" | "WEEK" | "MONTH" | "YEAR";
 
@@ -197,14 +199,33 @@ async function assertCountryLocations(
   }
 }
 
+/** Rows per page of `events` in paged mode when the caller gives only `after`. */
+export const EVENTS_PAGE_SIZE = 500;
+/** The most rows one page of `events` returns, whatever the caller asks for. */
+export const EVENTS_MAX_PAGE_SIZE = 1000;
+
 export const eventResolvers = {
   Query: {
     events: async (
       _parent: unknown,
-      args: { teamId?: string; includeDummy?: boolean; lastSignalSince?: string; limit?: number },
+      args: {
+        teamId?: string;
+        includeDummy?: boolean;
+        lastSignalSince?: string;
+        limit?: number;
+        first?: number | null;
+        after?: string | null;
+      },
       context: Context,
     ) => {
       requireContentReader(context);
+      // Paged mode wins over `limit`, which it ignores.
+      const paged = args.first != null || args.after != null;
+      if (args.first != null && (!Number.isInteger(args.first) || args.first < 1)) {
+        throw new GraphQLError("first must be a whole number, 1 or more", {
+          extensions: { code: "BAD_USER_INPUT" },
+        });
+      }
       const dummyFilter = args.includeDummy ? {} : { isDummy: false };
       // Optional SERVER-SIDE bounding so a caller (e.g. the pipeline's grouping
       // drain) can fetch only the recent window instead of the WHOLE events
@@ -217,15 +238,22 @@ export const eventResolvers = {
           ? { lastSignalCreatedAt: { gte: new Date(args.lastSignalSince) } }
           : {};
       // When a limit is given, take the NEWEST rows (bounded fetch must order).
-      const bound: { orderBy?: { lastSignalCreatedAt: "desc" }; take?: number } =
-        args.limit != null
+      // Paged mode is keyset by id: stable while the drain moves
+      // lastSignalCreatedAt, and complete across pages.
+      const bound: {
+        orderBy?: { lastSignalCreatedAt: "desc" } | { id: "asc" };
+        take?: number;
+      } = paged
+        ? { orderBy: { id: "asc" }, take: Math.min(args.first ?? EVENTS_PAGE_SIZE, EVENTS_MAX_PAGE_SIZE) }
+        : args.limit != null
           ? { orderBy: { lastSignalCreatedAt: "desc" }, take: Math.min(Math.max(args.limit, 1), 5000) }
           : {};
+      const afterFilter = args.after != null ? { id: { gt: args.after } } : {};
       const include = eventTranslationsInclude(context.locale);
       // No teamId: any authenticated user gets the global feed.
       if (!args.teamId) {
         return context.prisma.events.findMany({
-          where: { ...dummyFilter, ...recentFilter },
+          where: { ...dummyFilter, ...recentFilter, ...afterFilter },
           ...(include ? { include } : {}),
           ...bound,
         });
@@ -234,7 +262,7 @@ export const eventResolvers = {
       // (no membership check -  see signals resolver for rationale).
       const filter = await buildEventLocationFilterForTeam(context.prisma, args.teamId);
       return context.prisma.events.findMany({
-        where: { ...filter, ...dummyFilter, ...recentFilter },
+        where: { ...filter, ...dummyFilter, ...recentFilter, ...afterFilter },
         ...(include ? { include } : {}),
         ...bound,
       });
@@ -272,18 +300,35 @@ export const eventResolvers = {
       requireRole(context, ["admin", "pipeline"]);
       const take = Math.min(Math.max(args.first ?? 100, 1), 500);
       const minSeverity = args.minSeverity ?? 4;
-      // Age bound on the LATEST signal's real-world time: only events that are
-      // recently active surface for alerting. This keeps the historical backlog
-      // and backdated backfill (e.g. weeks-old ACLED events replayed on ingest)
-      // out — such signals are grouped into their event but must NOT alert. 0
-      // disables the bound. Default 48h.
+      // Two age bounds, both at `maxAgeHours` (default 48h, 0 disables both).
+      //
+      //   1. `lastSignalCreatedAt` — the newest member signal's `publishedAt`,
+      //      despite the column's name (the pipeline writes it from the
+      //      signal's publication time). This is when we HEARD, and it keeps
+      //      the historical backlog and backdated backfill out: weeks-old
+      //      ACLED events replayed on ingest are grouped into their event but
+      //      must not alert.
+      //
+      //   2. `startedAt` — when the event actually BEGAN, when that is known.
+      //      Heard-recently is not the same as happened-recently, and alerting
+      //      on the first alone sent subscribers mail about incidents days or
+      //      months old: of 48 alerts raised in one run, 24 had an onset older
+      //      than 48h and one had an onset 424 days old, because a fresh post
+      //      about an old incident looks exactly like breaking news to bound 1
+      //      (clear #1732).
+      //
+      // A NULL onset passes. That is deliberate, not a loophole: for a
+      // breaking-news feed an unresolvable onset is the normal case — "drone
+      // strike on Ad-Damazin now" carries no date either — so suppressing
+      // every null-onset event would silence real alerts. Such an event is
+      // still bounded by (1), which is all we know about it.
       const maxAgeHours = args.maxAgeHours ?? 48;
+      const cutoff = new Date(Date.now() - maxAgeHours * 3_600_000);
       const recentOnly =
         maxAgeHours > 0
           ? {
-              lastSignalCreatedAt: {
-                gte: new Date(Date.now() - maxAgeHours * 3_600_000),
-              },
+              lastSignalCreatedAt: { gte: cutoff },
+              OR: [{ startedAt: null }, { startedAt: { gte: cutoff } }],
             }
           : {};
       const include = eventTranslationsInclude(context.locale);
@@ -365,7 +410,8 @@ export const eventResolvers = {
       // create when they supply the teamId they're acting on behalf of.
       // See `requireTeamContentWriter`.
       const { input } = args;
-      await requireTeamContentWriter(context, input.teamId);
+      // clear-pipeline's service role writes this too (#430).
+      if (!isPipelineRole(context.user)) await requireTeamContentWriter(context, input.teamId);
       await assertCountryLocations(context.prisma, input.countryIds);
       // Validated before any write (point location, event row).
       const populationAffected = optionalBigInt(input.populationAffected, "populationAffected");
@@ -457,7 +503,7 @@ export const eventResolvers = {
       const uniqueSignalIds = [...new Set(input.signalIds)];
       // The pipeline calls with an API key; a person has a session. Only the
       // pipeline's writes go to the logs.
-      const byPipeline = context.authMethod === "api-key";
+      const byPipeline = isPipelineCaller(context);
       const event = await context.prisma.$transaction(async (tx) => {
         const event = await tx.events.create({
           data: {
@@ -503,6 +549,18 @@ export const eventResolvers = {
           if (byPipeline) await writeGroupingLinks(tx, event.id, uniqueSignalIds, input);
         }
         if (byPipeline) await writeEventFacts(tx, event.id, input);
+        // A person's Event is their decision (ADR-0024); the pipeline's is not.
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "EVENT_CREATED",
+          subjectType: "event",
+          subjectId: event.id,
+          payload: {
+            signalIds: uniqueSignalIds,
+            types: input.types,
+            severity: input.severity ?? null,
+            locationId: locationId ?? null,
+          },
+        });
         return event;
       });
 
@@ -534,7 +592,7 @@ export const eventResolvers = {
       args: {
         id: string;
         input: EventAggregatesInput;
-        members: { id: string; revision: number }[];
+        members: { id: string; revision: number; relevance?: number | null }[];
         runKind?: RunKind | null;
         pipelineVersion?: string | null;
         runId?: string | null;
@@ -564,6 +622,13 @@ export const eventResolvers = {
           ? { countries: { set: input.countryIds.map((cid) => ({ id: cid })) } }
           : {}),
       };
+      // `relevance` is written by markSignalsProcessed only; here it would be
+      // silently ignored, so it is refused.
+      if (members.some((m) => m.relevance != null)) {
+        throw new GraphQLError("members does not take relevance (markSignalsProcessed writes it)", {
+          extensions: { code: "BAD_USER_INPUT" },
+        });
+      }
       const sent = new Map(members.map((m) => [m.id, m.revision]));
       // Would otherwise read as stale and be silently dropped.
       if (sent.size !== members.length) {
@@ -603,7 +668,7 @@ export const eventResolvers = {
         const row = await tx.events.update({ where: { id }, data });
         // The facts this run gave the Event (ADR-0021). Of the logged facts,
         // a recompute sets the onset accuracy only.
-        if (context.authMethod === "api-key") {
+        if (isPipelineCaller(context)) {
           await writeEventFacts(
             tx,
             id,
@@ -636,7 +701,8 @@ export const eventResolvers = {
 
       // Elevated gate, scoped to the event's locations: admin passes, else the
       // caller must be a team analyst whose location scope covers the event.
-      await requireAdminOrTeamAnalystForLocations(context, [
+      // clear-pipeline's service role writes this too (#430).
+      if (!isPipelineRole(context.user)) await requireAdminOrTeamAnalystForLocations(context, [
         existing.originId,
         existing.destinationId,
         existing.locationId,
@@ -647,7 +713,7 @@ export const eventResolvers = {
       // signalIds appends them to the event; already-linked signals are
       // skipped. Callers that want to fully replace links should delete
       // them explicitly (no current use case).
-      const byPipeline = context.authMethod === "api-key";
+      const byPipeline = isPipelineCaller(context);
       let newlyLinked: string[] = [];
       if (input.signalIds !== undefined && input.signalIds.length > 0) {
         const alreadyLinked = await context.prisma.signalEvents.findMany({
@@ -658,26 +724,7 @@ export const eventResolvers = {
           select: { signalId: true },
         });
         const linkedSet = new Set(alreadyLinked.map((r) => r.signalId));
-        const toLink = input.signalIds.filter((sid) => !linkedSet.has(sid));
-        newlyLinked = toLink;
-        if (toLink.length > 0) {
-          // The new Links and their grouping log rows are one transaction
-          // (ADR-0021). A Link that a person makes (a session, not an API
-          // key) writes no row.
-          const linkedAt = new Date();
-          const uniqueToLink = [...new Set(toLink)];
-          await context.prisma.$transaction(async (tx) => {
-            await tx.signalEvents.createMany({
-              data: uniqueToLink.map((signalId) => ({ signalId, eventId: id, collectedAt: linkedAt })),
-            });
-            if (byPipeline) {
-              await writeGroupingLinks(tx, id, uniqueToLink, input);
-              // An Event with a Link in the grouping log always has a row in
-              // the Event facts log: the history readers join the two.
-              await writeEventFacts(tx, id, input, {});
-            }
-          });
-        }
+        newlyLinked = [...new Set(input.signalIds.filter((sid) => !linkedSet.has(sid)))];
       }
 
       // The signal-time bounds only ever widen. Signals arrive out of order
@@ -690,6 +737,22 @@ export const eventResolvers = {
       // returns carries the result, and in one transaction with it so a
       // failed update (bad locationId, say) leaves the bounds untouched.
       const updated = await context.prisma.$transaction(async (tx) => {
+        // The new Links, their grouping log rows (ADR-0021) and, for a person,
+        // the decision (ADR-0024) commit with the update: a failed update or
+        // record leaves no Link behind. A Link a person makes writes no
+        // grouping row.
+        if (newlyLinked.length > 0) {
+          const linkedAt = new Date();
+          await tx.signalEvents.createMany({
+            data: newlyLinked.map((signalId) => ({ signalId, eventId: id, collectedAt: linkedAt })),
+          });
+          if (byPipeline) {
+            await writeGroupingLinks(tx, id, newlyLinked, input);
+            // An Event with a Link in the grouping log always has a row in
+            // the Event facts log: the history readers join the two.
+            await writeEventFacts(tx, id, input, {});
+          }
+        }
         if (input.lastSignalCreatedAt) {
           const last = new Date(input.lastSignalCreatedAt);
           await tx.events.updateMany({
@@ -717,9 +780,18 @@ export const eventResolvers = {
             // null clears the end date; omitted leaves it untouched.
             validTo:
               input.validTo === null ? null : input.validTo ? new Date(input.validTo) : undefined,
-            startedAt: input.startedAt ? new Date(input.startedAt) : undefined,
-            // null clears; omitted leaves untouched. Same for the accuracy +
-            // magnitude fields — pass null through so a correction can clear them.
+            // null clears; omitted leaves untouched. Same for the end date, the
+            // accuracy + magnitude fields — pass null through so a correction
+            // can clear them.
+            //
+            // `startedAt` used to coerce any falsy value to `undefined`, which
+            // Prisma omits, so a caller could not clear an onset at all: the
+            // write looked like it worked and left the column as it was. That
+            // matters since the alert gate reads `startedAt` and suppresses an
+            // event whose onset is older than the bound — an invented onset the
+            // pipeline later rejects would otherwise keep a recent event from
+            // ever alerting (clear #1732).
+            startedAt: dateOrKeep(input.startedAt),
             endedAt: dateOrKeep(input.endedAt),
             startedAtAccuracy: input.startedAtAccuracy,
             endedAtAccuracy: input.endedAtAccuracy,
@@ -745,7 +817,11 @@ export const eventResolvers = {
         if (byPipeline) {
           await writeEventFacts(tx, id, input, {
             // The same tests as the update above: what it writes, it sets.
-            startedAt: !!input.startedAt,
+            // `!== undefined`, not truthiness: an explicit null CLEARS the
+            // onset, and the facts log carries the previous value forward when
+            // this flag is false — so a clear recorded as "not set" would log
+            // an onset the event no longer has.
+            startedAt: input.startedAt !== undefined,
             startedAtAccuracy: input.startedAtAccuracy !== undefined,
             // The first Signal date only moves earlier, so the call sets it when it moves it.
             firstSignalCreatedAt: !!input.firstSignalCreatedAt && row.firstSignalCreatedAt < existing.firstSignalCreatedAt,
@@ -754,9 +830,32 @@ export const eventResolvers = {
             destinationId: input.destinationId !== undefined,
           });
         }
+        // A person's edit is their decision (ADR-0024): which fields they sent
+        // and which Signals they linked.
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "EVENT_UPDATED",
+          subjectType: "event",
+          subjectId: id,
+          payload: {
+            // What the person chose, field by field, and what it replaced.
+            changes: Object.fromEntries(
+              Object.entries(input).filter(([k, v]) => v !== undefined && k !== "signalIds"),
+            ) as InputJsonValue,
+            linkedSignalIds: newlyLinked,
+            previous: {
+              title: existing.title,
+              description: existing.description,
+              severity: existing.severity,
+              types: existing.types,
+              locationId: existing.locationId,
+              originId: existing.originId,
+              destinationId: existing.destinationId,
+            },
+          },
+        });
         return row;
       });
-      logEventChange("updated", updated, [...new Set(newlyLinked)]);
+      logEventChange("updated", updated, newlyLinked);
       return updated;
     },
 
@@ -776,7 +875,16 @@ export const eventResolvers = {
         });
       }
 
-      await context.prisma.events.delete({ where: { id: args.id } });
+      await context.prisma.$transaction(async (tx) => {
+        await tx.events.delete({ where: { id: args.id } });
+        // The record outlives the Event: the only trace of who removed it.
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "EVENT_DELETED",
+          subjectType: "event",
+          subjectId: args.id,
+          payload: { title: existing.title, types: existing.types, severity: existing.severity },
+        });
+      });
       return true;
     },
 
@@ -788,7 +896,8 @@ export const eventResolvers = {
       // Global admin may escalate any event; any team member may escalate
       // when they pass the teamId they're acting on behalf of. The worker
       // role and non-members are rejected. See `requireTeamContentWriter`.
-      await requireTeamContentWriter(context, args.teamId);
+      // clear-pipeline's service role writes this too (#430).
+      if (!isPipelineRole(context.user)) await requireTeamContentWriter(context, args.teamId);
 
       const event = await context.prisma.events.findUnique({
         where: { id: args.eventId },
@@ -818,12 +927,27 @@ export const eventResolvers = {
         where: { eventId: args.eventId, status: "published" },
       });
 
+      // The escalation is a person's decision (ADR-0024). When it raises the
+      // Alert, the record commits with the Alert; when it joins one, with the
+      // escalation row below. The decider is the session's user, never args.userId.
+      let recorded = false;
+
       // Create alert if none exists, and fan out notifications
       if (!existingAlert) {
         // A person raises this Alert: it holds the onset it was raised on
         // (ADR-0021) and no run kind.
-        const alert = await context.prisma.alerts.create({
-          data: { eventId: args.eventId, status: "published", ...onsetAtRaise(event) },
+        const alert = await context.prisma.$transaction(async (tx) => {
+          const created = await tx.alerts.create({
+            data: { eventId: args.eventId, status: "published", ...onsetAtRaise(event) },
+          });
+          recorded =
+            (await recordDecisionIfPerson(tx, context, {
+              decisionType: "EVENT_ESCALATED",
+              subjectType: "event",
+              subjectId: args.eventId,
+              payload: { alertId: created.id, raisedAlert: true },
+            })) != null;
+          return created;
         });
 
         // Fan out notifications to subscribers
@@ -957,8 +1081,8 @@ export const eventResolvers = {
             console.log(`[escalateEvent] ${emailUsers.length}/${recipients.length} users have email notifications enabled`);
 
             if (emailUsers.length > 0) {
-              const emailList = emailUsers.map((u) => u.email).join(", ");
-              console.log(`[escalateEvent] Sending emails to: ${emailList}`);
+              const userIdList = emailUsers.map((u) => u.id).join(", ");
+              console.log(`[escalateEvent] Sending emails to users: ${userIdList}`);
               void (async () => {
                 try {
                   const emailProvider = await getEmailProvider();
@@ -1031,17 +1155,34 @@ export const eventResolvers = {
       }
 
       // Record user escalation (upsert to handle idempotency)
-      const escalation = await context.prisma.eventEscaladedByUsers.upsert({
-        where: {
-          userId_eventId: { userId: args.userId, eventId: args.eventId },
-        },
-        create: {
-          userId: args.userId,
-          eventId: args.eventId,
-          validFrom: new Date(),
-          validTo: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-        },
-        update: {},
+      const escalation = await context.prisma.$transaction(async (tx) => {
+        // Insert-or-keep, and learn from the insert itself whether this call
+        // made the escalation: two overlapping calls cannot both count it.
+        const { count: inserted } = await tx.eventEscaladedByUsers.createMany({
+          data: [
+            {
+              userId: args.userId,
+              eventId: args.eventId,
+              validFrom: new Date(),
+              validTo: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
+            },
+          ],
+          skipDuplicates: true,
+        });
+        const row = await tx.eventEscaladedByUsers.findUniqueOrThrow({
+          where: { userId_eventId: { userId: args.userId, eventId: args.eventId } },
+        });
+        // Joining an existing Alert: one record for a new escalation, none for
+        // a repeat.
+        if (!recorded && inserted === 1) {
+          await recordDecisionIfPerson(tx, context, {
+            decisionType: "EVENT_ESCALATED",
+            subjectType: "event",
+            subjectId: args.eventId,
+            payload: { alertId: existingAlert?.id ?? null, raisedAlert: false },
+          });
+        }
+        return row;
       });
 
       return escalation;

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Context } from "../../src/context.js";
 import { prisma } from "../../src/lib/prisma.js";
 import { signalResolvers } from "../../src/resolvers/signal.resolver.js";
+import { PIPELINE_ROLE } from "../../src/utils/auth-guard.js";
 import { describeIfDb } from "../helpers/db.js";
 
 const RUN = `sid-db-${Date.now()}`;
@@ -17,9 +18,14 @@ let otherSourceId = "";
 let manualSourceId = "";
 let n = 0;
 
-// The gx pipeline authenticates as a system admin through an API key.
-const ctx = { prisma, user: { id: "pipeline", role: "admin" }, session: null, authMethod: "apiKey", locale: "en" } as unknown as Context;
+// The gx pipeline authenticates through an API key owned by a user of its own
+// service role. This said `role: "admin"` until clear #1846: faking the caller
+// as an admin is why the suite passed while every real push was refused.
+const ctx = { prisma, user: { id: "pipeline", role: PIPELINE_ROLE }, session: null, authMethod: "apiKey", locale: "en" } as unknown as Context;
 const { createSignal, createManualSignal } = signalResolvers.Mutation;
+const OFFICER_ID = `signal-id-db-${Date.now()}-officer`;
+/** A person filing a manual Signal in the app. */
+const officer = { prisma, user: { id: OFFICER_ID, role: "admin" }, session: null, authMethod: "session", locale: "en" } as unknown as Context;
 
 /** A fresh id shaped like a lowercase UUIDv5 (version nibble 5, RFC variant). */
 const newV5Id = () => randomUUID().replace(/^(.{14})./, "$15");
@@ -76,11 +82,16 @@ describeIfDb("pipeline-owned Signal ids", () => {
     otherSourceId = (await prisma.dataSources.create({ data: { name: `${RUN}-other`, type: "test" } })).id;
     // createManualSignal only files under a trusted source name.
     manualSourceId = (await prisma.dataSources.create({ data: { name: "field_officer", type: "test" } })).id;
+    // A manual Signal is a person's decision (ADR-0024): the record needs their row.
+    await prisma.user.create({ data: { id: OFFICER_ID, name: OFFICER_ID, email: `${OFFICER_ID}@example.test`, role: "admin" } });
   });
 
   afterAll(async () => {
     await prisma.signals.deleteMany({ where: { sourceId: { in: [sourceId, otherSourceId, manualSourceId] } } });
     await prisma.dataSources.deleteMany({ where: { id: { in: [sourceId, otherSourceId, manualSourceId] } } });
+    // Test cleanup only: no application path deletes a record.
+    await prisma.decisionRecords.deleteMany({ where: { decidedById: OFFICER_ID } });
+    await prisma.user.deleteMany({ where: { id: OFFICER_ID } });
   });
 
   it("stores a supplied lowercase UUIDv5 as the Signal id", async () => {
@@ -105,6 +116,22 @@ describeIfDb("pipeline-owned Signal ids", () => {
   ])("refuses %s with BAD_USER_INPUT and writes nothing", async (_label, input) => {
     await expect(create(input)).rejects.toMatchObject({ extensions: { code: "BAD_USER_INPUT" } });
     expect(await prisma.signals.count({ where: { sourceId, id: input.id } })).toBe(0);
+  });
+
+  it("refuses a supplied id to a caller with no platform-admin privileges", async () => {
+    // The guarantee is that such a caller cannot mint an id, not which gate
+    // says so: a plain `member` is also outside the location-scope check that
+    // runs first, so either path yields FORBIDDEN. `isPlatformAdmin` itself is
+    // pinned per-role in tests/utils/auth-guard.test.ts.
+    const member = {
+      prisma, user: { id: `${OFFICER_ID}-member`, role: "member" },
+      session: null, authMethod: "session", locale: "en",
+    } as unknown as Context;
+    const id = newV5Id();
+    await expect(
+      create({ id, externalId: `idmc:${RUN}-${n++}` }, member),
+    ).rejects.toMatchObject({ extensions: { code: "FORBIDDEN" } });
+    expect(await prisma.signals.count({ where: { sourceId, id } })).toBe(0);
   });
 
   it("returns an existing (sourceId, externalId) row unchanged, even with a different id", async () => {
@@ -183,7 +210,7 @@ describeIfDb("pipeline-owned Signal ids", () => {
     const manual = await createManualSignal(
       {},
       { input: { sourceId: manualSourceId, title: "Flooding in Kassala", description: "Reported by a field officer" } },
-      ctx,
+      officer,
     );
     expect(manual.id).toMatch(/^c[a-z0-9]{24}$/);
     expect(manual.id).not.toBe(pipelineId);

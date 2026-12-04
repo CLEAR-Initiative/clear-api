@@ -224,6 +224,15 @@ export const mutationTypeDef = gql`
       runId: String
     ): Signal!
 
+    """Store the other sites of a signal: the places its text names besides
+    its primary location (ADR-0025). Replaces the signal's whole set, so a
+    replay gives the same set and an empty list clears it. A site equal to a
+    location the signal shows (general, origin, destination) is dropped; a
+    repeated location keeps its first name.
+    Does not change the primary location, the origin or the destination.
+    Admin/pipeline only."""
+    setSignalOtherSites(signalId: String!, sites: [SignalSiteInput!]!): Signal!
+
     """Apply an in-place change to a signal, identified by \`id\` or by
     (\`sourceId\`, \`externalId\`). Content is written when contentHash differs,
     \`retracted\` when the flag differs; either bumps \`revision\`, stamps
@@ -259,16 +268,30 @@ export const mutationTypeDef = gql`
     challenge, if any. Never changes the Signal: a decision does."""
     submitSignalLocationChallenge(input: SubmitSignalLocationChallengeInput!): SignalLocationChallenge!
 
+    """File a Location challenge from the pipeline, with origin PIPELINE. The
+    Signal stays at the point its source sent, and the proposed point is the
+    place its text names in another state (D-0283). It goes to the team whose
+    area holds the proposed point (the most specific area wins), or to no
+    team when none does: a platform admin decides those (D-0295). When the
+    Signal already has an open challenge, that one is returned unchanged and
+    nothing is filed. Never changes the Signal: a decision does. Auth: admin
+    or pipeline."""
+    fileSignalLocationChallengeFromPipeline(
+      input: FileSignalLocationChallengeFromPipelineInput!
+    ): SignalLocationChallenge!
+
     """Decide an open Location challenge. Auth: the team_admin of the team it
     was filed for, or a platform admin, including whoever filed it. ACCEPT
     writes the proposed point onto the Signal; CORRECT writes \`point\`
     instead; DECLINE leaves the Signal as it is. A written point becomes the
     Signal's general location (a reused or new level-4 point under the admin
     area containing it; origin and destination are cleared, countries follow),
-    and later source revisions keep it. Writing needs the Signal still within
-    the team's area, and the point inside the areas CLEAR covers and, unless
-    a platform admin decides, within the team's area. CONFLICT when the
-    challenge is no longer open."""
+    and later source revisions keep it. Writing needs the point inside the
+    areas CLEAR covers and, unless a platform admin decides, within the team's
+    area. A challenge a person filed also needs the Signal still within the
+    team's area; a pipeline challenge does not, since it goes to the team of
+    the proposed place while the Signal sits at its source point in another
+    state (D-0283). CONFLICT when the challenge is no longer open."""
     decideSignalLocationChallenge(
       """The challenge to decide."""
       id: String!
@@ -301,7 +324,27 @@ export const mutationTypeDef = gql`
       resolution: UnresolvedPlaceNameResolutionInput!
       """Why, at most 2000 characters. Kept on the row and on the alias."""
       note: String
+      """With a POINT answer only: the place proposal whose point this is
+      (\`UnresolvedPlaceName.research.proposal\`). The proposal then records
+      the decider and the time. The point must be the proposal's own; send a
+      corrected point without it."""
+      proposalId: String
     ): UnresolvedPlaceName!
+
+    """Request place research for one row of the unresolved place-name queue
+    (ADR-0010, ADR-0019): a Task of kind \`place_name.locate.web\` whose
+    subject is the row. A Worker researches the name and completes the Task
+    with a place proposal, which \`UnresolvedPlaceName.research\` returns.
+    The Worker never resolves the name. The row must be OPEN or AMBIGUOUS
+    (CONFLICT otherwise). A row has one open Task: a request while one is
+    PENDING or LEASED returns it and creates nothing. The per-requester daily
+    cap of \`requestEventEnrichment\` counts these requests too (FORBIDDEN
+    \`DAILY_CAP\`). Auth: a platform admin, or a team admin when the row is
+    inside their team's area."""
+    requestPlaceNameResearch(
+      """The queue row."""
+      id: String!
+    ): Task!
 
     """Add a place alias by hand (source MANUAL), to an existing location or
     to a new point. It also resolves the open queue rows with the same
@@ -445,6 +488,35 @@ export const mutationTypeDef = gql`
 
     """Send a digest notification for multiple alerts to subscribers of the given frequency (daily/weekly/monthly)."""
     notifyAlertDigest(input: AlertDigestInput!): Int!
+
+    """Send the alert emails \`createAlert\` queued, deciding per recipient whether
+    they go out individually or as one digest. Admin or pipeline only.
+
+    \`createAlert\` queues an email per matching subscriber rather than sending it,
+    so that this call — driven by a Dagster schedule — can see a recipient's whole
+    load for the window and roll it up. A recipient with more than
+    \`ALERT_EMAIL_DIGEST_THRESHOLD\` alerts raised inside
+    \`ALERT_EMAIL_WINDOW_MINUTES\` gets one digest covering everything still
+    pending for them; at or below it, one email per alert as before.
+
+    Delivery is AT-LEAST-ONCE, not exactly-once. A queued alert is marked sent
+    only once the provider accepts the message covering it, so a refused or
+    failed send is retried rather than dropped. But the send happens before the
+    mark: a run that stops after the provider accepted a message and before the
+    mark commits leaves that row queued, and a later run sends it again. No
+    provider here takes a deduplication key, so nothing suppresses that
+    duplicate. Overlapping runs do not duplicate — rows are claimed first — and
+    the residual window is a crash, which is traded deliberately against the
+    alternative of marking sent first and losing email silently.
+
+    \`digestThreshold\`, \`windowMinutes\` and \`maxRecipients\` override the
+    environment defaults — intended for testing and for throttling an incident,
+    not for routine use."""
+    flushAlertEmails(
+      digestThreshold: Int
+      windowMinutes: Int
+      maxRecipients: Int
+    ): FlushAlertEmailsResult!
 
     """Delete a notification."""
     deleteNotification(id: String!): Boolean!
@@ -1142,6 +1214,11 @@ export const mutationTypeDef = gql`
     id: String!
     """The revision the caller read; the write applies only if it still matches."""
     revision: Int!
+    """The signal's relevance (0–1) from the classification this run made.
+    Written with the mark, under the same revision check. Absent or null
+    leaves the stored value unchanged. A value outside 0–1 refuses the call.
+    Read by markSignalsProcessed only; setEventAggregates refuses it."""
+    relevance: Float
   }
 
   """Absolute event aggregates from the pipeline's recompute. Absent fields are
@@ -1572,7 +1649,13 @@ export const mutationTypeDef = gql`
     and \`methodVersion\` (V4): one CaseProposal per case, each decided on
     its own (outcome \`produced\`); a URL already proposed for the Event is
     skipped (\`no_new_cases\` when all were); an empty list or none records
-    \`no_prior_found\`. Any other kind completes with \`result\` only. The
+    \`no_prior_found\`. For a \`place_name.locate.web\` Task, pass
+    \`place\` and \`methodVersion\`: one place proposal is stored beside
+    the queue row and the Task's outcome is the proposal's (\`found\`,
+    \`not_found\`, \`not_a_place\`). A point outside the country of the
+    place name is refused (BAD_USER_INPUT \`POINT_OUTSIDE_COUNTRY\`):
+    nothing is stored and the Task stays LEASED, so correct the point or fail
+    the Task. Any other kind completes with \`result\` only. The
     whole-prior \`impactPrior\` input was removed (2026-10-08): the
     ImpactPrior is computed from history. Only the lease owner,
     only while LEASED (CONFLICT
@@ -1585,7 +1668,11 @@ export const mutationTypeDef = gql`
       result: JSON!
       usage: TaskUsageInput
       cases: [CaseProposalInput!]
-      """Skill or handler version that produced \`cases\`; required with them."""
+      """The place proposal of a \`place_name.locate.web\` Task; required
+      for that kind and refused for every other."""
+      place: PlaceProposalInput
+      """Skill or handler version that produced \`cases\` or \`place\`;
+      required with either."""
       methodVersion: String
     ): Task!
   }

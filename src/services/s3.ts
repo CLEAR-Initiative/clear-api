@@ -14,6 +14,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "node:crypto";
 import { env } from "../utils/env.js";
+import { normaliseMimeType, safeExtension } from "../utils/upload-policy.js";
 
 const PRESIGNED_URL_EXPIRY = 3600; // 1 hour
 
@@ -52,7 +53,7 @@ export async function uploadFileToS3(
   }
   const buffer = Buffer.concat(chunks);
 
-  const ext = filename.includes(".") ? filename.split(".").pop() : "";
+  const ext = safeExtension(filename);
   const key = `signals/${randomUUID()}${ext ? `.${ext}` : ""}`;
 
   await getClient().send(
@@ -60,7 +61,7 @@ export async function uploadFileToS3(
       Bucket: env.S3_BUCKET,
       Key: key,
       Body: buffer,
-      ContentType: mimetype,
+      ContentType: normaliseMimeType(mimetype),
     }),
   );
 

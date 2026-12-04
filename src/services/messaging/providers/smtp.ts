@@ -10,6 +10,7 @@
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
 import type { EmailProvider, SendEmailOptions } from "../types.js";
+import { piiRef, redactEmails } from "../../../utils/log-redact.js";
 
 export class SMTPEmailProvider implements EmailProvider {
   private transporter: Transporter;
@@ -48,7 +49,7 @@ export class SMTPEmailProvider implements EmailProvider {
       ? `${options.fromName} <${address}>`
       : address;
     console.log(
-      `[SMTP] Sending email: to=${options.to}, from=${from}, subject="${options.subject}"`,
+      `[SMTP] Sending email: to=${piiRef(options.to)}, from=${from}, subject="${redactEmails(options.subject)}"`,
     );
 
     try {
@@ -62,15 +63,21 @@ export class SMTPEmailProvider implements EmailProvider {
       });
 
       console.log(
-        `[SMTP] SUCCESS: Email sent to ${options.to}, messageId=${info.messageId}`,
+        `[SMTP] SUCCESS: Email sent to ${piiRef(options.to)}, messageId=${info.messageId}`,
       );
       return true;
     } catch (error) {
-      console.error(
-        `[SMTP] FAILED to ${options.to}:`,
-        error instanceof Error ? error.message : error,
+      // SMTP errors echo the recipient ("550 <ana@…> rejected"). Scrub the
+      // message before it is logged here or by the caller.
+      const message = redactEmails(
+        error instanceof Error ? error.message : String(error),
+        options.to,
       );
-      throw error;
+      console.error(`[SMTP] FAILED to ${piiRef(options.to)}:`, message);
+      // No `cause`: it would carry the unscrubbed original into any log that
+      // prints the error object.
+      // eslint-disable-next-line preserve-caught-error
+      throw new Error(message);
     }
   }
 

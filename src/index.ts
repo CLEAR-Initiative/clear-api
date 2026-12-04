@@ -21,8 +21,11 @@ import { portalRouter } from "./portal/index.js";
 import { homeRouter } from "./home/index.js";
 import { createDocsRouter } from "./docs/index.js";
 import { cssRouter } from "./ui/css-routes.js";
-import graphqlUploadExpress from "graphql-upload/graphqlUploadExpress.mjs";
 import { uploadRouter } from "./routes/upload.js";
+import { graphqlGates } from "./routes/graphql-gates.js";
+import { TRUST_PROXY } from "./utils/client-ip.js";
+import { authRouteLimit } from "./utils/rate-limit.js";
+import { QUERY_LIMITS, queryLimitRule } from "./utils/query-limits.js";
 import { groundUploadRouter } from "./routes/ground-upload.js";
 import { groundIngestRouter } from "./routes/ground-ingest.js";
 import { xIngestRouter } from "./routes/x-ingest.js";
@@ -36,8 +39,14 @@ import { briefsUnsubscribeRouter } from "./routes/briefs-unsubscribe.js";
 import { startWebhookRetryWorker } from "./services/webhook/worker.js";
 import { startActivityLogTrimWorker } from "./services/activity-log/trim-worker.js";
 import { startCrmSyncWorker } from "./services/crm-sync.js";
+import { startInboxDigestWorker } from "./services/inbox-digest/worker.js";
+import { matrixConfigFromEnv } from "./services/webhook/matrix.js";
 
 const app = express();
+// Read X-Forwarded-For only from private-network hops (Caddy, clear-mvp), so
+// req.ip is the real client and a caller on the public port can't forge it.
+// See utils/client-ip.ts.
+app.set("trust proxy", TRUST_PROXY);
 const httpServer = http.createServer(app);
 
 const server = new ApolloServer<Context>({
@@ -46,6 +55,8 @@ const server = new ApolloServer<Context>({
   plugins: [ApolloServerPluginDrainHttpServer({ httpServer }), sentryApolloPlugin],
   introspection: env.NODE_ENV !== "production",
   csrfPrevention: false,
+  // Depth and size limits, checked before a query runs (utils/query-limits.ts).
+  validationRules: [queryLimitRule(QUERY_LIMITS)],
 });
 
 await server.start();
@@ -66,7 +77,8 @@ app.use(express.static(join(process.cwd(), "public"), { maxAge: "1d" }));
 app.use("/css", cssRouter);
 
 // Better Auth handler — MUST be before express.json()
-app.all("/api/auth/*splat", toNodeHandler(auth));
+// Per-address rate limits first (utils/rate-limit.ts).
+app.all("/api/auth/*splat", authRouteLimit(), toNodeHandler(auth));
 
 // Developer portal
 app.use("/portal", portalRouter);
@@ -127,11 +139,11 @@ app.use("/health", healthRouter);
 // See routes/briefs-unsubscribe.ts.
 app.use("/briefs", briefsUnsubscribeRouter);
 
-// GraphQL (with multipart upload support)
+// GraphQL (with multipart upload support). Rate limits, auth and body limits
+// run before the body is read — see routes/graphql-gates.ts.
 app.use(
   "/graphql",
-  graphqlUploadExpress({ maxFileSize: 20_000_000, maxFiles: 10 }),
-  express.json({ limit: "50mb" }),
+  ...graphqlGates(),
   expressMiddleware(server, {
     context: createContext,
   }),
@@ -151,6 +163,11 @@ httpServer.listen(env.PORT, () => {
   if (startCrmSyncWorker(prisma, env.CRM_SYNC_INTERVAL_HOURS)) {
     console.log(`[crm-sync] scheduled every ${env.CRM_SYNC_INTERVAL_HOURS}h`);
   }
+  // Once a day, post the waiting Inbox counts to the Matrix room GlitchTip
+  // alerts use. Off when the Matrix env is not set.
+  if (startInboxDigestWorker(prisma, matrixConfigFromEnv(env), env.FRONTEND_URL)) {
+    console.log("[inbox-digest] scheduled daily at 07:00 UTC");
+  }
 });
 
 const shutdown = async () => {
@@ -159,5 +176,14 @@ const shutdown = async () => {
   process.exit(0);
 };
 
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+// A signal handler cannot await, so catch here: a failed stop must not
+// become an unhandled rejection that leaves the process half shut down.
+const onSignal = () => {
+  shutdown().catch((err: unknown) => {
+    console.error("[shutdown] failed", err);
+    process.exit(1);
+  });
+};
+
+process.on("SIGTERM", onSignal);
+process.on("SIGINT", onSignal);

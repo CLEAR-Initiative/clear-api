@@ -284,7 +284,17 @@ rows with the most Signals. Auth: a platform admin reads every row; a
 team admin reads the rows whose state is inside the areas of the teams
 they administer (a row with no state needs a team that covers the whole
 country). Other roles get FORBIDDEN.<div class="field-args"><span class="arg"><code>status: UnresolvedPlaceNameStatus</code> — Only rows in this state. Omit for every state, open rows first.</span><span class="arg"><code>countryCode: String</code> — Only rows of this country (ISO-3166-1 alpha-2).</span><span class="arg"><code>areaLocationId: String</code> — Only rows of this area. A country keeps all its rows. A state, or a
-place under a state, keeps the rows of that state.</span><span class="arg"><code>first: Int</code> — Max rows to return (1 to 200, default 50).</span><span class="arg"><code>offset: Int</code> — Rows to skip (default 0).</span></div></td>
+place under a state, keeps the rows of that state.</span><span class="arg"><code>research: UnresolvedPlaceNameResearchFilter</code> — Only rows by their place research: a result of any outcome, one
+outcome, or no result. The newest place proposal of a row counts; an
+older one is history. The order of the list does not change.</span><span class="arg"><code>first: Int</code> — Max rows to return (1 to 200, default 50).</span><span class="arg"><code>offset: Int</code> — Rows to skip (default 0).</span></div></td>
+  </tr><tr>
+    <td><code>unresolvedPlaceName</code></td>
+    <td><code>UnresolvedPlaceName</code></td>
+    <td>One row of the unresolved place-name queue, or null when there is
+none. For a client that follows one row, for example its place research
+(`research`), without reading the list again. Auth: a platform admin,
+or a team admin when the row is inside their team's area (FORBIDDEN
+otherwise).<div class="field-args"><span class="arg"><code>id: String!</code></span></div></td>
   </tr><tr>
     <td><code>placeNameSuggestions</code></td>
     <td><code>[PlaceNameSuggestion!]!</code></td>
@@ -326,9 +336,27 @@ them from event totals is the work. Oldest-first; `first` caps the batch
     <td>An event's live (non-retracted) member signals, newest first. Uncapped
 unless `first` is given. Admin/pipeline only.<div class="field-args"><span class="arg"><code>eventId: String!</code></span><span class="arg"><code>first: Int</code></span></div></td>
   </tr><tr>
+    <td><code>decisions</code></td>
+    <td><code>DecisionPage!</code></td>
+    <td>The decisions feed (ADR-0024): DecisionRecords with a sequence greater
+than `sinceSequence`, in sequence order, one page at a time. Start at 0;
+pass each page's `lastSequence` back as `sinceSequence`. Ordered by
+`sequence` only, never by `decidedAt`. A rolled-back transaction uses a
+sequence number, so gaps are normal: keep reading after the last row
+returned. Records commit in sequence order, so the feed never passes a
+record whose transaction is still open. `types` keeps only those decision types (all when omitted or
+empty). `first` is the page size: 500 by default, at most 1000 (a larger
+value is cut to 1000). Admin and pipeline only.<div class="field-args"><span class="arg"><code>sinceSequence: Int!</code></span><span class="arg"><code>types: [DecisionType!]</code></span><span class="arg"><code>first: Int</code></span></div></td>
+  </tr><tr>
     <td><code>events</code></td>
     <td><code>[Event!]!</code></td>
-    <td>List events. Requires authentication. includeDummy defaults to false.<div class="field-args"><span class="arg"><code>teamId: String</code></span><span class="arg"><code>includeDummy: Boolean</code></span><span class="arg"><code>lastSignalSince: DateTime</code></span><span class="arg"><code>limit: Int</code></span></div></td>
+    <td>List events. Requires authentication. includeDummy defaults to false.
+Paged mode (the pipeline): pass `first` (at most 1000; a larger value is
+cut to 1000), and `after` with the last id of the previous page. Rows
+come in id order, and the next page starts after `after`. Keep reading
+until a page comes back empty. `limit` (newest by lastSignalCreatedAt, at
+most 5000) applies only outside paged mode; with `first` or `after` it
+is ignored.<div class="field-args"><span class="arg"><code>teamId: String</code></span><span class="arg"><code>includeDummy: Boolean</code></span><span class="arg"><code>lastSignalSince: DateTime</code></span><span class="arg"><code>limit: Int</code></span><span class="arg"><code>first: Int</code></span><span class="arg"><code>after: String</code></span></div></td>
   </tr><tr>
     <td><code>event</code></td>
     <td><code>Event</code></td>
@@ -361,8 +389,12 @@ events whose types are all out-of-interest never alert, so they are not
 queued), oldest-first by the event's earliest-signal timestamp — the Dagster
 alert-stage queue. `first` caps the
 batch (default 100, max 500); `minSeverity` floors the severity (default 4);
-`maxAgeHours` bounds staleness on the latest signal's real-world time so the
-historical backlog / backdated backfill never alerts (default 48; 0 disables).
+`maxAgeHours` bounds staleness TWICE, at the same value: the latest signal's
+publication time (when we heard), so the historical backlog and backdated
+backfill never alert; and the event's `startedAt` (when it began), so a fresh
+post about a months-old incident does not either. An event with no resolvable
+onset passes the second bound — for a breaking-news feed that is the normal
+case — and is held only by the first (default 48; 0 disables both).
 Admin/pipeline only.<div class="field-args"><span class="arg"><code>first: Int</code></span><span class="arg"><code>minSeverity: Int</code></span><span class="arg"><code>maxAgeHours: Int</code></span></div></td>
   </tr><tr>
     <td><code>eventsByLocation</code></td>
@@ -604,6 +636,16 @@ range (default: the last 12 ISO weeks), optionally one location and some
 sources. Counts only. Admin only. Refuses an inverted range or one over
 364 days with BAD_USER_INPUT. See `LocationPrecisionMetrics` and ADR-0012.<div class="field-args"><span class="arg"><code>input: LocationPrecisionMetricsInput</code></span></div></td>
   </tr><tr>
+    <td><code>sourceScorecard</code></td>
+    <td><code>SourceScorecard!</code></td>
+    <td>Source scorecard v1 (#1615): per data source, over a range of UTC
+days (default: the last 30), the ingested Signals per day, the days with
+none, freshness against the expected cadence (a source with none is
+listed as `NO_CADENCE_SET`) and the ingest lag (median, p90).
+Read-only, counts only. Admin and the pipeline's service role (which
+exports it to the operations dashboard). Refuses an inverted range or
+one over 92 days with BAD_USER_INPUT. See `SourceScorecard`.<div class="field-args"><span class="arg"><code>input: SourceScorecardInput</code></span></div></td>
+  </tr><tr>
     <td><code>agentMetrics</code></td>
     <td><code>AgentMetrics!</code></td>
     <td>CLEAR Agent usage: cost, latency, turns, Conversations, users, tool
@@ -699,8 +741,10 @@ alias (ADR-0019) wins: the same normalised name and country, and a scope
 that is the whole country or holds `withinLocationId`. Its hit has
 `source: ALIAS` and a `locationId`, with the location's point as the
 coordinates. Then GeoNames (`source: GEONAMES`): an exact normalised-name
-match, then a `pg_trgm` fuzzy match, preferring populated places / admin
-areas (feature class P/A) and the more-populous tie-break. `countryCode`
+match, then a `pg_trgm` fuzzy match. On each tier a populated place
+(feature class P) comes before an admin area (class A), so a town wins
+against the district record of the same name; the more populous breaks a
+tie. `countryCode`
 (ISO-3166-1 alpha-2, e.g. &quot;SD&quot;) scopes the search; omit to search every
 loaded country. `minSimilarity` (default 0.4) floors the fuzzy match.
 Arabic names (GeoNames' Arabic alternate names) match exactly only: no
@@ -1289,6 +1333,16 @@ The drain marks the Signal afterwards, and that mark writes the location
 Outcome (ADR-0020). A replay job that moves a Signal without the drain
 passes `runKind: REPLAY`: the move then writes a REPLAY Outcome itself,
 with `pipelineVersion` (the clear-pipeline git SHA) and `runId`.<div class="field-args"><span class="arg"><code>id: String!</code></span><span class="arg"><code>locationId: String!</code></span><span class="arg"><code>runKind: LocationRunKind</code></span><span class="arg"><code>pipelineVersion: String</code></span><span class="arg"><code>runId: String</code></span></div></td>
+  </tr><tr id="mutation-setsignalothersites">
+    <td><code>setSignalOtherSites</code></td>
+    <td><code>Signal!</code></td>
+    <td>Store the other sites of a signal: the places its text names besides
+its primary location (ADR-0025). Replaces the signal's whole set, so a
+replay gives the same set and an empty list clears it. A site equal to a
+location the signal shows (general, origin, destination) is dropped; a
+repeated location keeps its first name.
+Does not change the primary location, the origin or the destination.
+Admin/pipeline only.<div class="field-args"><span class="arg"><code>signalId: String!</code></span><span class="arg"><code>sites: [SignalSiteInput!]!</code></span></div></td>
   </tr><tr id="mutation-updatesignalcontent">
     <td><code>updateSignalContent</code></td>
     <td><code>Signal!</code></td>
@@ -1321,6 +1375,17 @@ Admin/pipeline only.<div class="field-args"><span class="arg"><code>id: String!<
 corrected point. Auth: an analyst on that team, or a platform admin; the
 Signal must be within the team's area. Supersedes the Signal's open
 challenge, if any. Never changes the Signal: a decision does.<div class="field-args"><span class="arg"><code>input: SubmitSignalLocationChallengeInput!</code></span></div></td>
+  </tr><tr id="mutation-filesignallocationchallengefrompipeline">
+    <td><code>fileSignalLocationChallengeFromPipeline</code></td>
+    <td><code>SignalLocationChallenge!</code></td>
+    <td>File a Location challenge from the pipeline, with origin PIPELINE. The
+Signal stays at the point its source sent, and the proposed point is the
+place its text names in another state (D-0283). It goes to the team whose
+area holds the proposed point (the most specific area wins), or to no
+team when none does: a platform admin decides those (D-0295). When the
+Signal already has an open challenge, that one is returned unchanged and
+nothing is filed. Never changes the Signal: a decision does. Auth: admin
+or pipeline.<div class="field-args"><span class="arg"><code>input: FileSignalLocationChallengeFromPipelineInput!</code></span></div></td>
   </tr><tr id="mutation-decidesignallocationchallenge">
     <td><code>decideSignalLocationChallenge</code></td>
     <td><code>SignalLocationChallenge!</code></td>
@@ -1330,10 +1395,12 @@ writes the proposed point onto the Signal; CORRECT writes `point`
 instead; DECLINE leaves the Signal as it is. A written point becomes the
 Signal's general location (a reused or new level-4 point under the admin
 area containing it; origin and destination are cleared, countries follow),
-and later source revisions keep it. Writing needs the Signal still within
-the team's area, and the point inside the areas CLEAR covers and, unless
-a platform admin decides, within the team's area. CONFLICT when the
-challenge is no longer open.<div class="field-args"><span class="arg"><code>id: String!</code> — The challenge to decide.</span><span class="arg"><code>decision: SignalLocationChallengeDecision!</code> — ACCEPT, CORRECT or DECLINE.</span><span class="arg"><code>point: LocationChallengePointInput</code> — The point to write: required with CORRECT, refused otherwise.</span></div></td>
+and later source revisions keep it. Writing needs the point inside the
+areas CLEAR covers and, unless a platform admin decides, within the team's
+area. A challenge a person filed also needs the Signal still within the
+team's area; a pipeline challenge does not, since it goes to the team of
+the proposed place while the Signal sits at its source point in another
+state (D-0283). CONFLICT when the challenge is no longer open.<div class="field-args"><span class="arg"><code>id: String!</code> — The challenge to decide.</span><span class="arg"><code>decision: SignalLocationChallengeDecision!</code> — ACCEPT, CORRECT or DECLINE.</span><span class="arg"><code>point: LocationChallengePointInput</code> — The point to write: required with CORRECT, refused otherwise.</span></div></td>
   </tr><tr id="mutation-recordunresolvedplacename">
     <td><code>recordUnresolvedPlaceName</code></td>
     <td><code>UnresolvedPlaceName!</code></td>
@@ -1354,7 +1421,23 @@ is inside its current location and no person corrected it. NOT_A_PLACE and
 AMBIGUOUS close the row with no alias. Auth: a platform admin, or a team
 admin when the row is inside their team's area; a team admin must place
 the answer inside the row's state. CONFLICT when the row is already
-resolved or marked not a place, or when the spelling has an alias.<div class="field-args"><span class="arg"><code>id: String!</code> — The queue row.</span><span class="arg"><code>resolution: UnresolvedPlaceNameResolutionInput!</code></span><span class="arg"><code>note: String</code> — Why, at most 2000 characters. Kept on the row and on the alias.</span></div></td>
+resolved or marked not a place, or when the spelling has an alias.<div class="field-args"><span class="arg"><code>id: String!</code> — The queue row.</span><span class="arg"><code>resolution: UnresolvedPlaceNameResolutionInput!</code></span><span class="arg"><code>note: String</code> — Why, at most 2000 characters. Kept on the row and on the alias.</span><span class="arg"><code>proposalId: String</code> — With a POINT answer only: the place proposal whose point this is
+(`UnresolvedPlaceName.research.proposal`). The proposal then records
+the decider and the time. The point must be the proposal's own; send a
+corrected point without it.</span></div></td>
+  </tr><tr id="mutation-requestplacenameresearch">
+    <td><code>requestPlaceNameResearch</code></td>
+    <td><code>Task!</code></td>
+    <td>Request place research for one row of the unresolved place-name queue
+(ADR-0010, ADR-0019): a Task of kind `place_name.locate.web` whose
+subject is the row. A Worker researches the name and completes the Task
+with a place proposal, which `UnresolvedPlaceName.research` returns.
+The Worker never resolves the name. The row must be OPEN or AMBIGUOUS
+(CONFLICT otherwise). A row has one open Task: a request while one is
+PENDING or LEASED returns it and creates nothing. The per-requester daily
+cap of `requestEventEnrichment` counts these requests too (FORBIDDEN
+`DAILY_CAP`). Auth: a platform admin, or a team admin when the row is
+inside their team's area.<div class="field-args"><span class="arg"><code>id: String!</code> — The queue row.</span></div></td>
   </tr><tr id="mutation-createplacealias">
     <td><code>createPlaceAlias</code></td>
     <td><code>PlaceAlias!</code></td>
@@ -1522,6 +1605,32 @@ without an extra round-trip.<div class="field-args"><span class="arg"><code>key:
     <td><code>notifyAlertDigest</code></td>
     <td><code>Int!</code></td>
     <td>Send a digest notification for multiple alerts to subscribers of the given frequency (daily/weekly/monthly).<div class="field-args"><span class="arg"><code>input: AlertDigestInput!</code></span></div></td>
+  </tr><tr id="mutation-flushalertemails">
+    <td><code>flushAlertEmails</code></td>
+    <td><code>FlushAlertEmailsResult!</code></td>
+    <td>Send the alert emails `createAlert` queued, deciding per recipient whether
+they go out individually or as one digest. Admin or pipeline only.
+
+`createAlert` queues an email per matching subscriber rather than sending it,
+so that this call — driven by a Dagster schedule — can see a recipient's whole
+load for the window and roll it up. A recipient with more than
+`ALERT_EMAIL_DIGEST_THRESHOLD` alerts raised inside
+`ALERT_EMAIL_WINDOW_MINUTES` gets one digest covering everything still
+pending for them; at or below it, one email per alert as before.
+
+Delivery is AT-LEAST-ONCE, not exactly-once. A queued alert is marked sent
+only once the provider accepts the message covering it, so a refused or
+failed send is retried rather than dropped. But the send happens before the
+mark: a run that stops after the provider accepted a message and before the
+mark commits leaves that row queued, and a later run sends it again. No
+provider here takes a deduplication key, so nothing suppresses that
+duplicate. Overlapping runs do not duplicate — rows are claimed first — and
+the residual window is a crash, which is traded deliberately against the
+alternative of marking sent first and losing email silently.
+
+`digestThreshold`, `windowMinutes` and `maxRecipients` override the
+environment defaults — intended for testing and for throttling an incident,
+not for routine use.<div class="field-args"><span class="arg"><code>digestThreshold: Int</code></span><span class="arg"><code>windowMinutes: Int</code></span><span class="arg"><code>maxRecipients: Int</code></span></div></td>
   </tr><tr id="mutation-deletenotification">
     <td><code>deleteNotification</code></td>
     <td><code>Boolean!</code></td>
@@ -2155,13 +2264,21 @@ claims have been used. Only the lease owner, only while LEASED.<div class="field
 and `methodVersion` (V4): one CaseProposal per case, each decided on
 its own (outcome `produced`); a URL already proposed for the Event is
 skipped (`no_new_cases` when all were); an empty list or none records
-`no_prior_found`. Any other kind completes with `result` only. The
+`no_prior_found`. For a `place_name.locate.web` Task, pass
+`place` and `methodVersion`: one place proposal is stored beside
+the queue row and the Task's outcome is the proposal's (`found`,
+`not_found`, `not_a_place`). A point outside the country of the
+place name is refused (BAD_USER_INPUT `POINT_OUTSIDE_COUNTRY`):
+nothing is stored and the Task stays LEASED, so correct the point or fail
+the Task. Any other kind completes with `result` only. The
 whole-prior `impactPrior` input was removed (2026-10-08): the
 ImpactPrior is computed from history. Only the lease owner,
 only while LEASED (CONFLICT
 `NOT_LEASED`, FORBIDDEN `NOT_LEASE_OWNER`). If cancellation was
 requested meanwhile the Task becomes CANCELLED and the result is
-discarded.<div class="field-args"><span class="arg"><code>id: String!</code></span><span class="arg"><code>leaseToken: String!</code></span><span class="arg"><code>result: JSON!</code></span><span class="arg"><code>usage: TaskUsageInput</code></span><span class="arg"><code>cases: [CaseProposalInput!]</code></span><span class="arg"><code>methodVersion: String</code> — Skill or handler version that produced `cases`; required with them.</span></div></td>
+discarded.<div class="field-args"><span class="arg"><code>id: String!</code></span><span class="arg"><code>leaseToken: String!</code></span><span class="arg"><code>result: JSON!</code></span><span class="arg"><code>usage: TaskUsageInput</code></span><span class="arg"><code>cases: [CaseProposalInput!]</code></span><span class="arg"><code>place: PlaceProposalInput</code> — The place proposal of a `place_name.locate.web` Task; required
+for that kind and refused for every other.</span><span class="arg"><code>methodVersion: String</code> — Skill or handler version that produced `cases` or `place`;
+required with either.</span></div></td>
   </tr><tr id="mutation-createbrief">
     <td><code>createBrief</code></td>
     <td><code>Brief!</code></td>
@@ -2247,7 +2364,8 @@ proposed again for the same Event.</p><table class="ref-table"><thead><tr><th>Va
 (re)enrichment (set on crisis create / event add / event remove);
 ENRICHED = narrative/scenarios/needs-analysis current.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PENDING</code></td><td>—</td></tr><tr><td><code>ENRICHED</code></td><td>—</td></tr></tbody></table><h3 id="type-dateaccuracy"><code>DateAccuracy</code> <span class="type-badge">enum</span></h3><p>Precision of an extracted start/end date — how finely the pipeline's LLM
 could pin the real-world onset/close. DAY = exact; coarser values mean the
-date is only known to that week/month/year.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>DAY</code></td><td>—</td></tr><tr><td><code>WEEK</code></td><td>—</td></tr><tr><td><code>MONTH</code></td><td>—</td></tr><tr><td><code>YEAR</code></td><td>—</td></tr></tbody></table><h3 id="type-detectionexclusionreason"><code>DetectionExclusionReason</code> <span class="type-badge">enum</span></h3><p>Why an Event in range is left out of time to detection. Each excluded
+date is only known to that week/month/year.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>DAY</code></td><td>—</td></tr><tr><td><code>WEEK</code></td><td>—</td></tr><tr><td><code>MONTH</code></td><td>—</td></tr><tr><td><code>YEAR</code></td><td>—</td></tr></tbody></table><h3 id="type-decisiontype"><code>DecisionType</code> <span class="type-badge">enum</span></h3><p>What kind of human judgement a DecisionRecord holds (clear-api ADR-0024).
+New values arrive with a migration; a reader skips a value it does not know.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>CASE_PROPOSAL_DECIDED</code></td><td>—</td></tr><tr><td><code>SIGNAL_LOCATION_DECIDED</code></td><td>—</td></tr><tr><td><code>SIGNAL_SEVERITY_SET</code></td><td>—</td></tr><tr><td><code>CRISIS_CREATED</code></td><td>—</td></tr><tr><td><code>CRISIS_EVENT_ADDED</code></td><td>—</td></tr><tr><td><code>CRISIS_EVENT_REMOVED</code></td><td>—</td></tr><tr><td><code>CRISIS_EDITED</code></td><td>—</td></tr><tr><td><code>CRISIS_DELETED</code></td><td>—</td></tr><tr><td><code>ALERT_RAISED</code></td><td>—</td></tr><tr><td><code>ALERT_UPDATED</code></td><td>—</td></tr><tr><td><code>ALERT_DELETED</code></td><td>—</td></tr><tr><td><code>EVENT_CREATED</code></td><td>—</td></tr><tr><td><code>EVENT_UPDATED</code></td><td>—</td></tr><tr><td><code>EVENT_ESCALATED</code></td><td>—</td></tr><tr><td><code>EVENT_DELETED</code></td><td>—</td></tr><tr><td><code>SIGNAL_CREATED</code></td><td>—</td></tr><tr><td><code>SIGNAL_DELETED</code></td><td>—</td></tr><tr><td><code>GROUND_THREAD_REVIEWED</code></td><td>—</td></tr></tbody></table><h3 id="type-detectionexclusionreason"><code>DetectionExclusionReason</code> <span class="type-badge">enum</span></h3><p>Why an Event in range is left out of time to detection. Each excluded
 Event has exactly one reason, the first that applies in this order.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NO_INGESTED_SIGNAL</code></td><td>No Signal a pipeline ingested: only history (accepted web cases) or Signals a person filed by hand.</td></tr><tr><td><code>NO_ONSET</code></td><td>The Event has no onset date to measure from.</td></tr><tr><td><code>COARSE_ONSET</code></td><td>The onset is only known to a week/month/year (coarse startedAtAccuracy), so a whole-day delay would be spuriously precise.</td></tr><tr><td><code>DATE_ONLY_FIRST_SIGNAL</code></td><td>The first ingested Signal has a date but no time of day (published at exactly UTC midnight).</td></tr><tr><td><code>BEFORE_ONSET</code></td><td>The first ingested Signal is dated before the onset day: a data error.</td></tr></tbody></table><h3 id="type-detectionstatus"><code>DetectionStatus</code> <span class="type-badge">enum</span></h3><p>Processing status of a detection (retained for potential future use).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>raw</code></td><td>—</td></tr><tr><td><code>processed</code></td><td>—</td></tr><tr><td><code>ignored</code></td><td>—</td></tr></tbody></table><h3 id="type-entitykind"><code>EntityKind</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>signal</code></td><td>—</td></tr><tr><td><code>event</code></td><td>—</td></tr><tr><td><code>alert</code></td><td>—</td></tr></tbody></table><h3 id="type-estimateattribution"><code>EstimateAttribution</code> <span class="type-badge">enum</span></h3><p>Whether a figure counts need caused by the Event, need that existed
 beforehand, or both.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>event_caused</code></td><td>—</td></tr><tr><td><code>pre_existing</code></td><td>—</td></tr><tr><td><code>combined</code></td><td>—</td></tr></tbody></table><h3 id="type-estimatemethod"><code>EstimateMethod</code> <span class="type-badge">enum</span></h3><p>How a figure was arrived at (the Domain Ontology's Estimate methods).
 `not_documented` when the method is unknown, e.g. figures backfilled from
@@ -2271,11 +2389,12 @@ giving reports a small rank preference.</td></tr></tbody></table><h3 id="type-kn
 KB; `incident` = an event card from the incident index (lower-tier, possibly
 unverified). Lowercase values match the stored tier strings.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>report</code></td><td>—</td></tr><tr><td><code>incident</code></td><td>—</td></tr></tbody></table><h3 id="type-locationrunkind"><code>LocationRunKind</code> <span class="type-badge">enum</span></h3><p>Which kind of pipeline run wrote a log row: a location Outcome (ADR-0020)
 or a grouping log Link (ADR-0021).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>LIVE</code></td><td>The run that processes a Signal for the first time, after ingest.</td></tr><tr><td><code>REPLAY</code></td><td>A run that re-processes a Signal that a Live run already processed.</td></tr></tbody></table><h3 id="type-metricdimension"><code>MetricDimension</code> <span class="type-badge">enum</span></h3><p>The Notion Metrics table's dimension a metric sits under.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>TIMELINESS</code></td><td>—</td></tr><tr><td><code>ACCURACY</code></td><td>—</td></tr><tr><td><code>COVERAGE</code></td><td>—</td></tr><tr><td><code>RELIABILITY</code></td><td>—</td></tr><tr><td><code>USEFULNESS</code></td><td>—</td></tr></tbody></table><h3 id="type-metricgranularity"><code>MetricGranularity</code> <span class="type-badge">enum</span></h3><p>The bucket a metric series is read in (ADR-0014): a UTC calendar day, an
-ISO week from Monday 00:00 UTC, or a UTC calendar month.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>DAY</code></td><td>—</td></tr><tr><td><code>WEEK</code></td><td>—</td></tr><tr><td><code>MONTH</code></td><td>—</td></tr></tbody></table><h3 id="type-metricgroupby"><code>MetricGroupBy</code> <span class="type-badge">enum</span></h3><p>How a series can be split into groups.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>SOURCE</code></td><td>One series per data source (`DataSource.name`), in the owning query's order: most rows (Signals or Events) first, the expected-cadence list for Sources on schedule.</td></tr></tbody></table><h3 id="type-metrickey"><code>MetricKey</code> <span class="type-badge">enum</span></h3><p>A metric the admin /metrics page can plot over time (ADR-0015). Each value is one registry entry in clear-api.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>DETECTED_BY_NEXT_DAY</code></td><td>Share of measured Events first signalled on the onset day or the day after (ADR-0011).</td></tr><tr><td><code>DETECTED_SAME_DAY</code></td><td>Share of measured Events first signalled on the onset day (ADR-0011).</td></tr><tr><td><code>ALERTED_BY_NEXT_DAY</code></td><td>Share of measured Alerts raised on the Event's onset day or the day after (ADR-0017).</td></tr><tr><td><code>ALERTED_SAME_DAY</code></td><td>Share of measured Alerts raised on the Event's onset day (ADR-0017).</td></tr><tr><td><code>DISTRICT_OR_FINER</code></td><td>Share of located ingested Signals placed at a district or a point inside one (ADR-0012).</td></tr><tr><td><code>SIGNALS_GROUPED</code></td><td>Share of ingested Signals whose Event holds another ingested Signal, a grouping proxy (ADR-0018).</td></tr><tr><td><code>EVENTS_WITH_ONE_SIGNAL</code></td><td>Share of Events holding exactly one ingested Signal, a grouping proxy (ADR-0018).</td></tr><tr><td><code>ACLED_EVENTS_ALERTED</code></td><td>Share of ACLED events whose district held a CLEAR Alert from another feed within three days, a recall proxy (ADR-0018).</td></tr><tr><td><code>SOURCES_ON_SCHEDULE</code></td><td>Share of source-days on which an expected data feed was within its cadence (ADR-0017).</td></tr><tr><td><code>EVENTS_ESCALATED</code></td><td>Share of Events a user escalated to the team, an interim usefulness proxy (ADR-0017).</td></tr></tbody></table><h3 id="type-metriconsetbasis"><code>MetricOnsetBasis</code> <span class="type-badge">enum</span></h3><p>Which onset a delay metric measures from (ADR-0021, decision 4).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>AS_DELIVERED</code></td><td>Every value as the Live pipeline run gave it at the time: the onset on the Alert, or the last onset a Live run gave the Event. Past buckets do not move after the Event settles, and no replay moves them.</td></tr><tr><td><code>CURRENT</code></td><td>The same instants, measured against the onset the Event has today. Past buckets move when the onset changes; every bucket has one ruler.</td></tr></tbody></table><h3 id="type-metricunit"><code>MetricUnit</code> <span class="type-badge">enum</span></h3><p>What a metric's denominator counts.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>EVENTS</code></td><td>—</td></tr><tr><td><code>SIGNALS</code></td><td>—</td></tr><tr><td><code>SOURCE_DAYS</code></td><td>One per expected data source per measured UTC day.</td></tr><tr><td><code>ACLED_EVENTS</code></td><td>One ACLED event: the reference dataset's Signal.</td></tr></tbody></table><h3 id="type-notificationstatus"><code>NotificationStatus</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PENDING</code></td><td>—</td></tr><tr><td><code>DELIVERED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>READ</code></td><td>—</td></tr></tbody></table><h3 id="type-orgmemberrole"><code>OrgMemberRole</code> <span class="type-badge">enum</span></h3><p>Role within an organisation.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>org_admin</code></td><td>—</td></tr><tr><td><code>member</code></td><td>—</td></tr></tbody></table><h3 id="type-placealiassource"><code>PlaceAliasSource</code> <span class="type-badge">enum</span></h3><p>Where a place alias came from.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>REVIEW</code></td><td>A decider resolved an unresolved place name.</td></tr><tr><td><code>SEED</code></td><td>A loaded list, for example critical facilities.</td></tr><tr><td><code>MANUAL</code></td><td>A user added it by hand.</td></tr></tbody></table><h3 id="type-placenamesuggestionkind"><code>PlaceNameSuggestionKind</code> <span class="type-badge">enum</span></h3><p>What kind of place a suggestion is.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>GEONAMES</code></td><td>A GeoNames row. Resolve with kind GEONAMES and its `geonamesId`.</td></tr><tr><td><code>LOCATION</code></td><td>A CLEAR district or landmark. Resolve with kind LOCATION and its `locationId`.</td></tr></tbody></table><h3 id="type-signallocationchallengedecision"><code>SignalLocationChallengeDecision</code> <span class="type-badge">enum</span></h3><p>How an admin decides a Location challenge.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>ACCEPT</code></td><td>Write the proposed point onto the Signal.</td></tr><tr><td><code>CORRECT</code></td><td>Write a different point, given as `point`, onto the Signal.</td></tr><tr><td><code>DECLINE</code></td><td>Leave the Signal as it is.</td></tr></tbody></table><h3 id="type-signalorderby"><code>SignalOrderBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PUBLISHED_DESC</code></td><td>Newest first by publishedAt.</td></tr><tr><td><code>PUBLISHED_ASC</code></td><td>Oldest first by publishedAt.</td></tr><tr><td><code>SEVERITY_DESC</code></td><td>—</td></tr><tr><td><code>SEVERITY_ASC</code></td><td>—</td></tr></tbody></table><h3 id="type-signalstatus"><code>SignalStatus</code> <span class="type-badge">enum</span></h3><p>Durable processing status for the Dagster event-driven drain (pending
+ISO week from Monday 00:00 UTC, or a UTC calendar month.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>DAY</code></td><td>—</td></tr><tr><td><code>WEEK</code></td><td>—</td></tr><tr><td><code>MONTH</code></td><td>—</td></tr></tbody></table><h3 id="type-metricgroupby"><code>MetricGroupBy</code> <span class="type-badge">enum</span></h3><p>How a series can be split into groups.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>SOURCE</code></td><td>One series per data source (`DataSource.name`), in the owning query's order: most rows (Signals or Events) first, the expected-cadence list for Sources on schedule.</td></tr></tbody></table><h3 id="type-metrickey"><code>MetricKey</code> <span class="type-badge">enum</span></h3><p>A metric the admin /metrics page can plot over time (ADR-0015). Each value is one registry entry in clear-api.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>DETECTED_BY_NEXT_DAY</code></td><td>Share of measured Events first signalled on the onset day or the day after (ADR-0011).</td></tr><tr><td><code>DETECTED_SAME_DAY</code></td><td>Share of measured Events first signalled on the onset day (ADR-0011).</td></tr><tr><td><code>ALERTED_BY_NEXT_DAY</code></td><td>Share of measured Alerts raised on the Event's onset day or the day after (ADR-0017).</td></tr><tr><td><code>ALERTED_SAME_DAY</code></td><td>Share of measured Alerts raised on the Event's onset day (ADR-0017).</td></tr><tr><td><code>DISTRICT_OR_FINER</code></td><td>Share of located ingested Signals placed at a district or a point inside one (ADR-0012).</td></tr><tr><td><code>SIGNALS_GROUPED</code></td><td>Share of ingested Signals whose Event holds another ingested Signal, a grouping proxy (ADR-0018).</td></tr><tr><td><code>EVENTS_WITH_ONE_SIGNAL</code></td><td>Share of Events holding exactly one ingested Signal, a grouping proxy (ADR-0018).</td></tr><tr><td><code>ACLED_EVENTS_ALERTED</code></td><td>Share of ACLED events whose district held a CLEAR Alert from another feed within three days, a recall proxy (ADR-0018).</td></tr><tr><td><code>SOURCES_ON_SCHEDULE</code></td><td>Share of source-days on which an expected data feed was within its cadence (ADR-0017).</td></tr><tr><td><code>EVENTS_ESCALATED</code></td><td>Share of Events a user escalated to the team, an interim usefulness proxy (ADR-0017).</td></tr></tbody></table><h3 id="type-metriconsetbasis"><code>MetricOnsetBasis</code> <span class="type-badge">enum</span></h3><p>Which onset a delay metric measures from (ADR-0021, decision 4).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>AS_DELIVERED</code></td><td>Every value as the Live pipeline run gave it at the time: the onset on the Alert, or the last onset a Live run gave the Event. Past buckets do not move after the Event settles, and no replay moves them.</td></tr><tr><td><code>CURRENT</code></td><td>The same instants, measured against the onset the Event has today. Past buckets move when the onset changes; every bucket has one ruler.</td></tr></tbody></table><h3 id="type-metricunit"><code>MetricUnit</code> <span class="type-badge">enum</span></h3><p>What a metric's denominator counts.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>EVENTS</code></td><td>—</td></tr><tr><td><code>SIGNALS</code></td><td>—</td></tr><tr><td><code>SOURCE_DAYS</code></td><td>One per expected data source per measured UTC day.</td></tr><tr><td><code>ACLED_EVENTS</code></td><td>One ACLED event: the reference dataset's Signal.</td></tr></tbody></table><h3 id="type-notificationstatus"><code>NotificationStatus</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PENDING</code></td><td>—</td></tr><tr><td><code>DELIVERED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>READ</code></td><td>—</td></tr></tbody></table><h3 id="type-orgmemberrole"><code>OrgMemberRole</code> <span class="type-badge">enum</span></h3><p>Role within an organisation.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>org_admin</code></td><td>—</td></tr><tr><td><code>member</code></td><td>—</td></tr></tbody></table><h3 id="type-placealiassource"><code>PlaceAliasSource</code> <span class="type-badge">enum</span></h3><p>Where a place alias came from.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>REVIEW</code></td><td>A decider resolved an unresolved place name.</td></tr><tr><td><code>SEED</code></td><td>A loaded list, for example critical facilities.</td></tr><tr><td><code>MANUAL</code></td><td>A user added it by hand.</td></tr></tbody></table><h3 id="type-placenamesuggestionkind"><code>PlaceNameSuggestionKind</code> <span class="type-badge">enum</span></h3><p>What kind of place a suggestion is.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>GEONAMES</code></td><td>A GeoNames row. Resolve with kind GEONAMES and its `geonamesId`.</td></tr><tr><td><code>LOCATION</code></td><td>A CLEAR district or landmark. Resolve with kind LOCATION and its `locationId`.</td></tr></tbody></table><h3 id="type-placeproposalconfidence"><code>PlaceProposalConfidence</code> <span class="type-badge">enum</span></h3><p>How sure the Worker is of a `found` proposal.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>high</code></td><td>—</td></tr><tr><td><code>medium</code></td><td>—</td></tr><tr><td><code>low</code></td><td>—</td></tr></tbody></table><h3 id="type-placeproposaloutcome"><code>PlaceProposalOutcome</code> <span class="type-badge">enum</span></h3><p>What a place research Task found.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>found</code></td><td>The Worker found the place. The proposal has a point.</td></tr><tr><td><code>not_found</code></td><td>The Worker did not find the place.</td></tr><tr><td><code>not_a_place</code></td><td>The spelling does not name a place.</td></tr></tbody></table><h3 id="type-signallocationchallengedecision"><code>SignalLocationChallengeDecision</code> <span class="type-badge">enum</span></h3><p>How an admin decides a Location challenge.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>ACCEPT</code></td><td>Write the proposed point onto the Signal.</td></tr><tr><td><code>CORRECT</code></td><td>Write a different point, given as `point`, onto the Signal.</td></tr><tr><td><code>DECLINE</code></td><td>Leave the Signal as it is.</td></tr></tbody></table><h3 id="type-signallocationchallengeorigin"><code>SignalLocationChallengeOrigin</code> <span class="type-badge">enum</span></h3><p>Who filed a Location challenge.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PERSON</code></td><td>A person filed it in the app.</td></tr><tr><td><code>PIPELINE</code></td><td>The pipeline filed it: the place the Signal's text names is in another
+state than the point its source sent.</td></tr></tbody></table><h3 id="type-signalorderby"><code>SignalOrderBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PUBLISHED_DESC</code></td><td>Newest first by publishedAt.</td></tr><tr><td><code>PUBLISHED_ASC</code></td><td>Oldest first by publishedAt.</td></tr><tr><td><code>SEVERITY_DESC</code></td><td>—</td></tr><tr><td><code>SEVERITY_ASC</code></td><td>—</td></tr></tbody></table><h3 id="type-signalsitekind"><code>SignalSiteKind</code> <span class="type-badge">enum</span></h3><p>What an other site of a Signal is (ADR-0025).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NAMED_SITE</code></td><td>A place the Signal's text names, that the pipeline resolved.</td></tr></tbody></table><h3 id="type-signalstatus"><code>SignalStatus</code> <span class="type-badge">enum</span></h3><p>Durable processing status for the Dagster event-driven drain (pending
 work only; see `retracted`). NEW = awaiting first grouping; PROCESSED =
 classify→group→alert done; FAILED = terminal failure; NEEDS_RECOMPUTE =
 grouped, then changed (content revision or retraction flip), so its events
-must be re-aggregated from their live members.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NEW</code></td><td>—</td></tr><tr><td><code>PROCESSED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>NEEDS_RECOMPUTE</code></td><td>—</td></tr></tbody></table><h3 id="type-statsgroupby"><code>StatsGroupBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>none</code></td><td>Single bucket — just `total`. Use this for &quot;how many X&quot; queries.</td></tr><tr><td><code>type</code></td><td>Group by event/signal type (event.types[] is unnested; signals use
+must be re-aggregated from their live members.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NEW</code></td><td>—</td></tr><tr><td><code>PROCESSED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>NEEDS_RECOMPUTE</code></td><td>—</td></tr></tbody></table><h3 id="type-sourcescorecardstatus"><code>SourceScorecardStatus</code> <span class="type-badge">enum</span></h3><p>How a source stands on the last measured day of the range.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NEVER_SEEN</code></td><td>No ingested Signal from this source, ever (up to the measuring instant).</td></tr><tr><td><code>NO_CADENCE_SET</code></td><td>The source delivers but has no expected cadence, so it cannot be late. Add it to the expected list to judge it.</td></tr><tr><td><code>NOT_MEASURED</code></td><td>The source has a cadence, but no day of the range has ended yet, so its schedule cannot be judged.</td></tr><tr><td><code>ON_SCHEDULE</code></td><td>Within its cadence on the last measured day, as `SOURCES_ON_SCHEDULE` judges it.</td></tr><tr><td><code>LATE</code></td><td>Outside its cadence on the last measured day.</td></tr></tbody></table><h3 id="type-statsgroupby"><code>StatsGroupBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>none</code></td><td>Single bucket — just `total`. Use this for &quot;how many X&quot; queries.</td></tr><tr><td><code>type</code></td><td>Group by event/signal type (event.types[] is unnested; signals use
 their source name as the type proxy).</td></tr><tr><td><code>severity</code></td><td>Group by integer severity (1-5).</td></tr><tr><td><code>day</code></td><td>Group by day / week / month of the entity's primary timestamp.
 Buckets are returned with ISO-8601 keys (`YYYY-MM-DD`, `YYYY-Www`,
 `YYYY-MM`).</td></tr><tr><td><code>week</code></td><td>—</td></tr><tr><td><code>month</code></td><td>—</td></tr></tbody></table><h3 id="type-taskorigin"><code>TaskOrigin</code> <span class="type-badge">enum</span></h3><p>Who asked for the Task: a signed-in user, an automatic rule, or an
@@ -2283,7 +2402,7 @@ API-key caller.</p><table class="ref-table"><thead><tr><th>Value</th><th>Descrip
 PENDING or LEASED → CANCELLED. An expired lease returns the Task to
 PENDING lazily, at the next claim. Tasks are never deleted.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>PENDING</code></td><td>—</td></tr><tr><td><code>LEASED</code></td><td>—</td></tr><tr><td><code>COMPLETED</code></td><td>—</td></tr><tr><td><code>FAILED</code></td><td>—</td></tr><tr><td><code>CANCELLED</code></td><td>—</td></tr></tbody></table><h3 id="type-teammemberrole"><code>TeamMemberRole</code> <span class="type-badge">enum</span></h3><p>Role within a team. `analyst` carries elevated, location-scoped powers
 (promote alerts, decide tasks/cases, manage team analyses, act on
-events/alerts/crises within the team's location scope).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>team_admin</code></td><td>—</td></tr><tr><td><code>analyst</code></td><td>—</td></tr><tr><td><code>emergency_response_manager</code></td><td>—</td></tr><tr><td><code>team_member</code></td><td>—</td></tr></tbody></table><h3 id="type-unresolvedplacenamereason"><code>UnresolvedPlaceNameReason</code> <span class="type-badge">enum</span></h3><p>Why geocoding did not place a name.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NO_MATCH</code></td><td>The gazetteer has no candidate for the spelling.</td></tr><tr><td><code>OUTSIDE_AREA</code></td><td>A candidate exists, but it lies outside the Signal's area.</td></tr></tbody></table><h3 id="type-unresolvedplacenameresolutionkind"><code>UnresolvedPlaceNameResolutionKind</code> <span class="type-badge">enum</span></h3><p>How a decider answers a queued name.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>LOCATION</code></td><td>An existing CLEAR location: give `locationId`.</td></tr><tr><td><code>GEONAMES</code></td><td>A GeoNames suggestion: give `geonamesId`. It becomes a level-4 landmark.</td></tr><tr><td><code>POINT</code></td><td>A new point: give `point`. It becomes a level-4 landmark.</td></tr><tr><td><code>NOT_A_PLACE</code></td><td>The spelling is not a place. The row closes and does not come back.</td></tr><tr><td><code>AMBIGUOUS</code></td><td>The spelling can mean more than one place. The row leaves the open
+events/alerts/crises within the team's location scope).</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>team_admin</code></td><td>—</td></tr><tr><td><code>analyst</code></td><td>—</td></tr><tr><td><code>emergency_response_manager</code></td><td>—</td></tr><tr><td><code>team_member</code></td><td>—</td></tr></tbody></table><h3 id="type-unresolvedplacenamereason"><code>UnresolvedPlaceNameReason</code> <span class="type-badge">enum</span></h3><p>Why geocoding did not place a name.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>NO_MATCH</code></td><td>The gazetteer has no candidate for the spelling.</td></tr><tr><td><code>OUTSIDE_AREA</code></td><td>A candidate exists, but it lies outside the Signal's area.</td></tr></tbody></table><h3 id="type-unresolvedplacenameresearchfilter"><code>UnresolvedPlaceNameResearchFilter</code> <span class="type-badge">enum</span></h3><p>Which rows of the queue to list, by their place research.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>ANY</code></td><td>Rows with a place proposal, of any outcome.</td></tr><tr><td><code>FOUND</code></td><td>Rows whose newest place proposal is `found`.</td></tr><tr><td><code>NOT_FOUND</code></td><td>Rows whose newest place proposal is `not_found`.</td></tr><tr><td><code>NOT_A_PLACE</code></td><td>Rows whose newest place proposal is `not_a_place`.</td></tr><tr><td><code>NONE</code></td><td>Rows with no place proposal.</td></tr></tbody></table><h3 id="type-unresolvedplacenameresolutionkind"><code>UnresolvedPlaceNameResolutionKind</code> <span class="type-badge">enum</span></h3><p>How a decider answers a queued name.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>LOCATION</code></td><td>An existing CLEAR location: give `locationId`.</td></tr><tr><td><code>GEONAMES</code></td><td>A GeoNames suggestion: give `geonamesId`. It becomes a level-4 landmark.</td></tr><tr><td><code>POINT</code></td><td>A new point: give `point`. It becomes a level-4 landmark.</td></tr><tr><td><code>NOT_A_PLACE</code></td><td>The spelling is not a place. The row closes and does not come back.</td></tr><tr><td><code>AMBIGUOUS</code></td><td>The spelling can mean more than one place. The row leaves the open
 queue and stays resolvable.</td></tr></tbody></table><h3 id="type-unresolvedplacenamestatus"><code>UnresolvedPlaceNameStatus</code> <span class="type-badge">enum</span></h3><p>The state of an unresolved place name.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>OPEN</code></td><td>Waits for a decider.</td></tr><tr><td><code>RESOLVED</code></td><td>A decider gave it a location. A place alias holds the answer.</td></tr><tr><td><code>NOT_A_PLACE</code></td><td>The spelling is not a place. A later miss only adds to the count.</td></tr><tr><td><code>AMBIGUOUS</code></td><td>The spelling can mean more than one place. It needs local knowledge.</td></tr></tbody></table><h3 id="type-webhookdeliverystatus"><code>WebhookDeliveryStatus</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>pending</code></td><td>Waiting for the first attempt (rare — the receive route usually attempts inline).</td></tr><tr><td><code>succeeded</code></td><td>Delivered — target returned 2xx on some attempt.</td></tr><tr><td><code>retrying</code></td><td>Failed at least once; a retry is scheduled.</td></tr><tr><td><code>dead</code></td><td>Exhausted all retry attempts. Admin can manually re-fire.</td></tr></tbody></table><h3 id="type-acceptinviteinput"><code>AcceptInviteInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>token</code></td>
     <td><code>String!</code></td>
@@ -2423,11 +2542,35 @@ sits under any of them or under `locationId`. An empty list is no filter.</td>
   </tr><tr>
     <td><code>severityMin</code></td>
     <td><code>Int</code></td>
-    <td>Inclusive lower bound on event severity (1-5).</td>
+    <td>Inclusive lower bound on event severity (1-5). Mutually exclusive with
+`severities`.</td>
   </tr><tr>
     <td><code>severityMax</code></td>
     <td><code>Int</code></td>
-    <td>Inclusive upper bound on event severity (1-5).</td>
+    <td>Inclusive upper bound on event severity (1-5). Mutually exclusive with
+`severities`.</td>
+  </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
   </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
@@ -3349,6 +3492,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>Int</code></td>
     <td>—</td>
   </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
+  </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
     <td>—</td>
@@ -3460,6 +3625,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>Int</code></td>
     <td>—</td>
   </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
+  </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
     <td>Filter on event.firstSignalCreatedAt — inclusive.</td>
@@ -3471,6 +3658,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>includeDummy</code></td>
     <td><code>Boolean</code></td>
     <td>—</td>
+  </tr></tbody></table><h3 id="type-filesignallocationchallengefrompipelineinput"><code>FileSignalLocationChallengeFromPipelineInput</code> <span class="type-badge">input</span></h3><p>A Location challenge the pipeline files after it places a Signal by its
+text in another state than the point its source sent.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>signalId</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>proposedLat</code></td>
+    <td><code>Float!</code></td>
+    <td>The point the source sent, as the proposed point (finite, in range,
+inside the areas CLEAR covers).</td>
+  </tr><tr>
+    <td><code>proposedLng</code></td>
+    <td><code>Float!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>proposedName</code></td>
+    <td><code>String</code></td>
+    <td>Optional label for the proposed point, at most 500 characters.</td>
+  </tr><tr>
+    <td><code>note</code></td>
+    <td><code>String</code></td>
+    <td>Optional note, at most 2000 characters.</td>
   </tr></tbody></table><h3 id="type-findorcreatelandmarkl4input"><code>FindOrCreateLandmarkL4Input</code> <span class="type-badge">input</span></h3><p>Input for findOrCreateLandmarkL4. Drives geoparser-based L4 promotion
 in the signal-ingestion pipeline.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>name</code></td>
@@ -3944,6 +4153,46 @@ The bucket shape is the same for both.</td>
     <td><code>generationOutputTokens</code></td>
     <td><code>Int</code></td>
     <td>—</td>
+  </tr></tbody></table><h3 id="type-placeproposalinput"><code>PlaceProposalInput</code> <span class="type-badge">input</span></h3><p>The place proposal a Worker sends when it completes a
+`place_name.locate.web` Task. `found` needs `latitude`,
+`longitude`, `nameFound`, `confidence` and one or more
+`sources`. `not_found` and `not_a_place` need the `reason` and
+take no point, no name and no confidence.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>outcome</code></td>
+    <td><code>PlaceProposalOutcome!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>latitude</code></td>
+    <td><code>Float</code></td>
+    <td>With `found`: must be inside the country of the place name.</td>
+  </tr><tr>
+    <td><code>longitude</code></td>
+    <td><code>Float</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>nameFound</code></td>
+    <td><code>String</code></td>
+    <td>With `found`: the name of the place as the sources give it.</td>
+  </tr><tr>
+    <td><code>confidence</code></td>
+    <td><code>PlaceProposalConfidence</code></td>
+    <td>With `found`.</td>
+  </tr><tr>
+    <td><code>reason</code></td>
+    <td><code>String!</code></td>
+    <td>Why this result. At most 2000 characters.</td>
+  </tr><tr>
+    <td><code>sources</code></td>
+    <td><code>[PlaceProposalSourceInput!]</code></td>
+    <td>At most 20. Required with `found`.</td>
+  </tr></tbody></table><h3 id="type-placeproposalsourceinput"><code>PlaceProposalSourceInput</code> <span class="type-badge">input</span></h3><p>One source a Worker cites for a place proposal.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>url</code></td>
+    <td><code>String!</code></td>
+    <td>Absolute http(s) URL.</td>
+  </tr><tr>
+    <td><code>quote</code></td>
+    <td><code>String!</code></td>
+    <td>The source's own words, verbatim.</td>
   </tr></tbody></table><h3 id="type-recordunresolvedplacenameinput"><code>RecordUnresolvedPlaceNameInput</code> <span class="type-badge">input</span></h3><p>One geocode miss, sent by the pipeline.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>signalId</code></td>
     <td><code>String!</code></td>
@@ -4098,6 +4347,25 @@ requester. Retained for backward compatibility; its value has no effect.</td>
     <td><code>revision</code></td>
     <td><code>Int!</code></td>
     <td>The revision the caller read; the write applies only if it still matches.</td>
+  </tr><tr>
+    <td><code>relevance</code></td>
+    <td><code>Float</code></td>
+    <td>The signal's relevance (0–1) from the classification this run made.
+Written with the mark, under the same revision check. Absent or null
+leaves the stored value unchanged. A value outside 0–1 refuses the call.
+Read by markSignalsProcessed only; setEventAggregates refuses it.</td>
+  </tr></tbody></table><h3 id="type-signalsiteinput"><code>SignalSiteInput</code> <span class="type-badge">input</span></h3><p>One other site to store on a Signal (`setSignalOtherSites`).</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>locationId</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>name</code></td>
+    <td><code>String</code></td>
+    <td>The name as the Signal's text gives it.</td>
+  </tr><tr>
+    <td><code>kind</code></td>
+    <td><code>SignalSiteKind</code></td>
+    <td>Defaults to NAMED_SITE.</td>
   </tr></tbody></table><h3 id="type-signalspageinput"><code>SignalsPageInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>limit</code></td>
     <td><code>Int</code></td>
@@ -4136,6 +4404,28 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>Int</code></td>
     <td>—</td>
   </tr><tr>
+    <td><code>severities</code></td>
+    <td><code>[Int!]</code></td>
+    <td>Exact severities to match (1-5), e.g. [1, 5] for &quot;only the mildest and
+the most severe&quot;. Mutually exclusive with `severityMin`/`severityMax` —
+passing a range AND a list is rejected rather than resolved by precedence.
+An empty list is no filter.
+
+Unlike a range, a list is LITERAL: it returns those severities and nothing
+else, so unknown-severity rows are excluded unless
+`includeUnknownSeverity` says otherwise.</td>
+  </tr><tr>
+    <td><code>includeUnknownSeverity</code></td>
+    <td><code>Boolean</code></td>
+    <td>Whether rows whose severity is unknown (null) are included.
+
+Defaults to the behaviour of whichever filter is in use: **true** with a
+range, because asking for 3-5 is not a claim that the unknown ones fall
+outside it (and every existing caller relies on this); **false** with a
+list, because naming severity 4 and 5 should return severity 4 and 5. Set
+it explicitly for a strict range or a list that also surfaces unknowns.
+Without a severity filter it has no effect.</td>
+  </tr><tr>
     <td><code>from</code></td>
     <td><code>DateTime</code></td>
     <td>Filter on signal.publishedAt — inclusive.</td>
@@ -4147,6 +4437,18 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>includeDummy</code></td>
     <td><code>Boolean</code></td>
     <td>—</td>
+  </tr></tbody></table><h3 id="type-sourcescorecardinput"><code>SourceScorecardInput</code> <span class="type-badge">input</span></h3><p>The range of UTC days to score data sources over. Every field is optional.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>from</code></td>
+    <td><code>DateTime</code></td>
+    <td>Start of the range, inclusive. Defaults to 00:00 UTC of the day 29 days before `to`'s day, so the default range is 30 days.</td>
+  </tr><tr>
+    <td><code>to</code></td>
+    <td><code>DateTime</code></td>
+    <td>End of the range, inclusive. Defaults to now. The range spans at most 92 UTC days.</td>
+  </tr><tr>
+    <td><code>relevanceThreshold</code></td>
+    <td><code>Float</code></td>
+    <td>The relevance a Signal must reach to count as relevant, 0 to 1 (the pipeline sends its own grouping threshold). Without it, `relevantSignals` is null.</td>
   </tr></tbody></table><h3 id="type-submitsignallocationchallengeinput"><code>SubmitSignalLocationChallengeInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>signalId</code></td>
     <td><code>String!</code></td>
@@ -6676,6 +6978,70 @@ Null = ungraded; the data-quality formula treats null as 1. See clear-pipeline A
     <td><code>uniqueUsers</code></td>
     <td><code>Int!</code></td>
     <td>Number of distinct users who logged in on this date.</td>
+  </tr></tbody></table><h3 id="type-decisionpage"><code>DecisionPage</code> <span class="type-badge">object</span></h3><p>One page of the decisions feed, in sequence order.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>items</code></td>
+    <td><code>[DecisionRecord!]!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>lastSequence</code></td>
+    <td><code>Int!</code></td>
+    <td>The sequence of the last row on this page; the next call's
+`sinceSequence`. Equal to the request's `sinceSequence` on an empty page.</td>
+  </tr></tbody></table><h3 id="type-decisionrecord"><code>DecisionRecord</code> <span class="type-badge">object</span></h3><p>One human judgement, recorded in the same transaction as the change it
+made (ADR-0024). Append-only: a later decision supersedes an earlier one
+and never edits it. The pipeline never writes one.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>id</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>sequence</code></td>
+    <td><code>Int!</code></td>
+    <td>Only increases. The reader's cursor: pass the last one it has as
+`sinceSequence`. Gaps are normal: a rolled-back transaction uses a number.</td>
+  </tr><tr>
+    <td><code>decisionType</code></td>
+    <td><code>DecisionType!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>subjectType</code></td>
+    <td><code>String!</code></td>
+    <td>&quot;signal&quot;, &quot;case_proposal&quot;, &quot;crisis&quot;, &quot;alert&quot;, &quot;event&quot; or &quot;ground_thread&quot;.</td>
+  </tr><tr>
+    <td><code>subjectId</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>decidedById</code></td>
+    <td><code>String</code></td>
+    <td>The person who decided. Null only after that user was deleted.</td>
+  </tr><tr>
+    <td><code>decidedAt</code></td>
+    <td><code>DateTime!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>viaAgent</code></td>
+    <td><code>Boolean!</code></td>
+    <td>The person acted through the CLEAR Agent.</td>
+  </tr><tr>
+    <td><code>rationale</code></td>
+    <td><code>String</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>evidenceCited</code></td>
+    <td><code>JSON</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>payload</code></td>
+    <td><code>JSON!</code></td>
+    <td>Per type: the old and new value and the ids involved.</td>
+  </tr><tr>
+    <td><code>supersedesId</code></td>
+    <td><code>String</code></td>
+    <td>The earlier record this one replaces, if any.</td>
+  </tr><tr>
+    <td><code>definitionVersion</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
   </tr></tbody></table><h3 id="type-detectionbucket"><code>DetectionBucket</code> <span class="type-badge">object</span></h3><p>Counted Events whose first ingested Signal falls in one bucket of the requested granularity.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>start</code></td>
     <td><code>DateTime!</code></td>
@@ -7016,11 +7382,15 @@ under, e.g. `0.3.0`.</td>
   </tr><tr>
     <td><code>firstSignalCreatedAt</code></td>
     <td><code>DateTime!</code></td>
-    <td>—</td>
+    <td>When the event's EARLIEST member signal was published. A collection
+time, not a real-world one — see `startedAt` for when the event began.</td>
   </tr><tr>
     <td><code>lastSignalCreatedAt</code></td>
     <td><code>DateTime!</code></td>
-    <td>—</td>
+    <td>When the event's LATEST member signal was published — so, when we last
+heard about it. A collection time despite the name: the pipeline writes it
+from the signal's publication time, and it only ever moves forward. Not when
+anything happened; `startedAt` is that.</td>
   </tr><tr>
     <td><code>startedAt</code></td>
     <td><code>DateTime</code></td>
@@ -7262,6 +7632,30 @@ Null when the call aborted without producing a row.</td>
     <td><code>String</code></td>
     <td>Set to 'different_a2' when the candidate and source coords resolve to
 different containing A2s. Null on success.</td>
+  </tr></tbody></table><h3 id="type-flushalertemailsresult"><code>FlushAlertEmailsResult</code> <span class="type-badge">object</span></h3><p>What one `flushAlertEmails` run did.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>recipients</code></td>
+    <td><code>Int!</code></td>
+    <td>Recipients this flush sent at least one email to.</td>
+  </tr><tr>
+    <td><code>individual</code></td>
+    <td><code>Int!</code></td>
+    <td>Queued alerts covered by their own individual email.</td>
+  </tr><tr>
+    <td><code>digested</code></td>
+    <td><code>Int!</code></td>
+    <td>Queued alerts rolled up into a digest instead.</td>
+  </tr><tr>
+    <td><code>digests</code></td>
+    <td><code>Int!</code></td>
+    <td>Digest emails sent — one per recipient over the threshold.</td>
+  </tr><tr>
+    <td><code>emails</code></td>
+    <td><code>Int!</code></td>
+    <td>Messages handed to the email provider in total.</td>
+  </tr><tr>
+    <td><code>failed</code></td>
+    <td><code>Int!</code></td>
+    <td>Recipients whose send failed; their alerts stay queued for the next run.</td>
   </tr></tbody></table><h3 id="type-frameevidencewatermark"><code>FrameEvidenceWatermark</code> <span class="type-badge">object</span></h3><p>Latest-evidence watermark for a frame (ADR-0008), over BOTH retrieval tiers
 the analysis is generated from — the `knowledgebase` report tier AND the
 `events_index` incident tier. The drain compares `latestEvidenceAt` to the
@@ -8181,6 +8575,14 @@ Pass current: false to include the full history.<div class="field-args"><span cl
     <td><code>superseded</code></td>
     <td><code>Int!</code></td>
     <td>Replaced by a newer challenge on the same Signal.</td>
+  </tr></tbody></table><h3 id="type-locationcorrectionsbyorigin"><code>LocationCorrectionsByOrigin</code> <span class="type-badge">object</span></h3><p>Location challenges filed in range, by who filed them. The two add up to `corrections`.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>person</code></td>
+    <td><code>LocationCorrectionCounts!</code></td>
+    <td>Filed by a person in the app.</td>
+  </tr><tr>
+    <td><code>pipeline</code></td>
+    <td><code>LocationCorrectionCounts!</code></td>
+    <td>Filed by the pipeline: the place a Signal's text names is in another state than the point its source sent.</td>
   </tr></tbody></table><h3 id="type-locationmetadata"><code>LocationMetadata</code> <span class="type-badge">object</span></h3><p>Arbitrary per-location metadata keyed by type. History is preserved:
 writes close the current row (set validTo = now()) and insert a new one.
 The CURRENT value for a (location, type) is the row where validTo is null.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
@@ -8293,6 +8695,10 @@ pipeline (not submitted or filed by hand), not retracted, not dummy.</p><table c
     <td><code>corrections</code></td>
     <td><code>LocationCorrectionCounts!</code></td>
     <td>Location challenges filed in range, by status: a correctness proxy until an analyst-checked sample exists.</td>
+  </tr><tr>
+    <td><code>correctionsByOrigin</code></td>
+    <td><code>LocationCorrectionsByOrigin!</code></td>
+    <td>The challenges in `corrections`, by who filed them.</td>
   </tr><tr>
     <td><code>granularity</code></td>
     <td><code>MetricGranularity!</code></td>
@@ -8852,6 +9258,90 @@ always, a team admin when the scope is inside their team's area.</td>
     <td><code>endCursor</code></td>
     <td><code>String</code></td>
     <td>Pass as `after` to read the next page. Null on the last page.</td>
+  </tr></tbody></table><h3 id="type-placenameproposal"><code>PlaceNameProposal</code> <span class="type-badge">object</span></h3><p>The typed result of one place research Task (kind
+`place_name.locate.web`): where a Worker says an unresolved place name
+is, with its sources. A Worker writes it and never resolves the name. A
+decider uses it through `resolveUnresolvedPlaceName` with a POINT answer
+and `proposalId`.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>id</code></td>
+    <td><code>ID!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>unresolvedPlaceNameId</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>taskId</code></td>
+    <td><code>String!</code></td>
+    <td>The Task that produced it.</td>
+  </tr><tr>
+    <td><code>outcome</code></td>
+    <td><code>PlaceProposalOutcome!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>latitude</code></td>
+    <td><code>Float</code></td>
+    <td>The point. Null unless the outcome is `found`. Inside the row's country.</td>
+  </tr><tr>
+    <td><code>longitude</code></td>
+    <td><code>Float</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>nameFound</code></td>
+    <td><code>String</code></td>
+    <td>The name of the place as the Worker found it. Null unless `found`.</td>
+  </tr><tr>
+    <td><code>confidence</code></td>
+    <td><code>PlaceProposalConfidence</code></td>
+    <td>Null unless `found`.</td>
+  </tr><tr>
+    <td><code>reason</code></td>
+    <td><code>String!</code></td>
+    <td>Why the Worker gives this result.</td>
+  </tr><tr>
+    <td><code>sources</code></td>
+    <td><code>[PlaceProposalSource!]!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>methodVersion</code></td>
+    <td><code>String!</code></td>
+    <td>Version string of the skill that produced it.</td>
+  </tr><tr>
+    <td><code>usedById</code></td>
+    <td><code>String</code></td>
+    <td>Auth user id of the decider who resolved the row with this point.</td>
+  </tr><tr>
+    <td><code>usedByName</code></td>
+    <td><code>String</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>usedAt</code></td>
+    <td><code>DateTime</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>createdAt</code></td>
+    <td><code>DateTime!</code></td>
+    <td>—</td>
+  </tr></tbody></table><h3 id="type-placenameresearch"><code>PlaceNameResearch</code> <span class="type-badge">object</span></h3><p>Place research on one row of the Places queue.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>task</code></td>
+    <td><code>Task</code></td>
+    <td>The open (PENDING or LEASED) place research Task of the row, or null.</td>
+  </tr><tr>
+    <td><code>taskStatus</code></td>
+    <td><code>TaskStatus</code></td>
+    <td>The status of that Task: PENDING (waits for a Worker) or LEASED (a
+Worker has it). Null when no Task is open.</td>
+  </tr><tr>
+    <td><code>latestTask</code></td>
+    <td><code>Task</code></td>
+    <td>The newest place research Task of the row in any status, or null when
+none was requested. FAILED with no newer proposal means the last research
+failed; `lastError` is the requester's and platform admins' to read.</td>
+  </tr><tr>
+    <td><code>proposal</code></td>
+    <td><code>PlaceNameProposal</code></td>
+    <td>The newest place proposal of the row, or null. An older proposal
+stays in the database as history.</td>
   </tr></tbody></table><h3 id="type-placenamesuggestion"><code>PlaceNameSuggestion</code> <span class="type-badge">object</span></h3><p>A place that a queued name can mean.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>kind</code></td>
     <td><code>PlaceNameSuggestionKind!</code></td>
@@ -8900,6 +9390,14 @@ always, a team admin when the scope is inside their team's area.</td>
     <td><code>distanceKm</code></td>
     <td><code>Float</code></td>
     <td>Kilometres from `withinLocationId` (0 inside it). Null without one.</td>
+  </tr></tbody></table><h3 id="type-placeproposalsource"><code>PlaceProposalSource</code> <span class="type-badge">object</span></h3><p>One source of a place proposal.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>url</code></td>
+    <td><code>String!</code></td>
+    <td>Absolute http(s) URL.</td>
+  </tr><tr>
+    <td><code>quote</code></td>
+    <td><code>String!</code></td>
+    <td>The source's own words, verbatim.</td>
   </tr></tbody></table><h3 id="type-publicevent"><code>PublicEvent</code> <span class="type-badge">object</span></h3><p>The slim, unauthenticated view of an event used for share-link
 rendering. Deliberately a new type — not a slim wrapper around
 `Event` — so the field set is auditable in one place and field-
@@ -9466,6 +9964,25 @@ token for markSignalsProcessed(items:).</td>
     <td>Stable upstream identifier (e.g. &quot;acled:{event_id_cnty}&quot;). Used to
 deduplicate ingestion — (source, externalId) is unique.</td>
   </tr><tr>
+    <td><code>sourcePrecision</code></td>
+    <td><code>Int</code></td>
+    <td>How exactly the source placed its own coordinates, read from the stored
+source payload. ACLED only (its `geo_precision`): 1 = the exact place,
+2 = the centroid of a town or area near it, 3 = the centroid of a district
+or wider region. Null for other sources, or when the payload has no valid
+value.</td>
+  </tr><tr>
+    <td><code>sourceLatitude</code></td>
+    <td><code>Float</code></td>
+    <td>The source's own latitude for the signal, in decimal degrees, read from
+the stored source payload. ACLED only. This is where the source put the
+event, which can differ from the signal's stored location (a place of the
+same name). Read it with `sourcePrecision`. Null for other sources.</td>
+  </tr><tr>
+    <td><code>sourceLongitude</code></td>
+    <td><code>Float</code></td>
+    <td>The source's own longitude, as `sourceLatitude`.</td>
+  </tr><tr>
     <td><code>publishedAt</code></td>
     <td><code>DateTime!</code></td>
     <td>—</td>
@@ -9489,6 +10006,14 @@ deduplicate ingestion — (source, externalId) is unique.</td>
     <td><code>severity</code></td>
     <td><code>Int</code></td>
     <td>Severity score (1–5). From data source or estimated by pipeline.</td>
+  </tr><tr>
+    <td><code>relevance</code></td>
+    <td><code>Float</code></td>
+    <td>Relevance (0–1): how likely this signal reports a real humanitarian
+event, as the pipeline's classifier scored it when it processed the
+signal. Signals below the pipeline's threshold are not grouped into
+events. Null means not classified (signals processed before it was
+recorded, or never processed), never 0.</td>
   </tr><tr>
     <td><code>casualties</code></td>
     <td><code>Int</code></td>
@@ -9554,6 +10079,13 @@ grouped before it was recorded, or never grouped.</td>
     <td><code>Location</code></td>
     <td>General location (when no origin/destination).</td>
   </tr><tr>
+    <td><code>otherSites</code></td>
+    <td><code>[SignalSite!]!</code></td>
+    <td>The other places the signal's text names, beside its primary location
+(ADR-0025). Empty when the text names one place or none. Never one of the
+signal's own general, origin or destination locations. Grouping does not
+read these.</td>
+  </tr><tr>
     <td><code>events</code></td>
     <td><code>[Event!]!</code></td>
     <td>Events this signal is linked to.</td>
@@ -9575,6 +10107,13 @@ grouped before it was recorded, or never grouped.</td>
     <td>When a decided Location challenge last wrote this signal's location (a
 person corrected it); null when the location is the source's. Source
 revisions keep a corrected location.</td>
+  </tr><tr>
+    <td><code>severityCorrectedAt</code></td>
+    <td><code>DateTime</code></td>
+    <td>When a person last set this signal's severity (updateSignalSeverity
+from a signed-in user); null while the severity is the source's or the
+pipeline's. A pipeline write keeps a decided severity: a refused write
+returns the signal with the kept severity and this field set.</td>
   </tr></tbody></table><h3 id="type-signallocationchallenge"><code>SignalLocationChallenge</code> <span class="type-badge">object</span></h3><p>An analyst's Location challenge on a Signal: why its location looks wrong,
 optionally with a corrected point, filed for one team. That team's admin or a
 platform admin decides it, even when they filed it. Accepting writes the proposed
@@ -9583,7 +10122,8 @@ and declining leaves the Signal as it is. A written point becomes the
 Signal's general location (its origin and destination are cleared and its
 countries follow), and later source revisions keep it. Which Event the
 Signal belongs to does not change. A Signal has at most one open challenge:
-filing a new one supersedes it.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+a person who files a new one supersedes it; the pipeline leaves it open and
+files nothing.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>id</code></td>
     <td><code>ID!</code></td>
     <td>—</td>
@@ -9599,7 +10139,8 @@ filing a new one supersedes it.</p><table class="ref-table"><thead><tr><th>Field
     <td><code>teamId</code></td>
     <td><code>String</code></td>
     <td>The team it was filed for. Null on challenges filed before teams were
-recorded; a platform admin decides those.</td>
+recorded, and on a pipeline challenge when no team's area holds the
+Signal's location; a platform admin decides those.</td>
   </tr><tr>
     <td><code>team</code></td>
     <td><code>Team</code></td>
@@ -9643,9 +10184,14 @@ areas CLEAR covers.</td>
     <td><code>Location</code></td>
     <td>The point written onto the Signal, set when accepted or corrected.</td>
   </tr><tr>
+    <td><code>origin</code></td>
+    <td><code>SignalLocationChallengeOrigin!</code></td>
+    <td>Who filed it: a person, or the pipeline.</td>
+  </tr><tr>
     <td><code>createdBy</code></td>
     <td><code>String!</code></td>
-    <td>Auth user id of whoever filed the challenge.</td>
+    <td>Auth user id of whoever filed the challenge: the pipeline's service
+user when the origin is PIPELINE.</td>
   </tr><tr>
     <td><code>createdByName</code></td>
     <td><code>String</code></td>
@@ -9670,6 +10216,19 @@ areas CLEAR covers.</td>
     <td><code>hasProposedPoint</code></td>
     <td><code>Boolean!</code></td>
     <td>True when proposedLng/proposedLat are both set.</td>
+  </tr></tbody></table><h3 id="type-signalsite"><code>SignalSite</code> <span class="type-badge">object</span></h3><p>An other site of a Signal: a place its text names, beside the primary
+location (`generalLocation`). Grouping reads the primary location only.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>location</code></td>
+    <td><code>Location!</code></td>
+    <td>The CLEAR location of the site (a level-4 point or an admin area).</td>
+  </tr><tr>
+    <td><code>name</code></td>
+    <td><code>String</code></td>
+    <td>The name as the Signal's text gives it.</td>
+  </tr><tr>
+    <td><code>kind</code></td>
+    <td><code>SignalSiteKind!</code></td>
+    <td>—</td>
   </tr></tbody></table><h3 id="type-signalspage"><code>SignalsPage</code> <span class="type-badge">object</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>items</code></td>
     <td><code>[Signal!]!</code></td>
@@ -9755,6 +10314,121 @@ regeneration superseded it.</td>
     <td><code>String!</code></td>
     <td>Bumped when the output taxonomy OR the prompt set changes.
 Different-version rows never mix on trend views.</td>
+  </tr></tbody></table><h3 id="type-sourcescorecard"><code>SourceScorecard</code> <span class="type-badge">object</span></h3><p>Source scorecard v1: whether each data feed arrives, and on time, read from
+the ingested Signals already stored (ingested means brought in by a
+pipeline, not filed by hand, not retracted, not dummy). Volume and days
+with no Signal count Signals by `collectedAt` (when CLEAR received them),
+per UTC day; a day is measured once it has ended. Freshness runs from the
+latest `publishedAt` to `measuredAt`. Ingest lag is `collectedAt` minus
+`publishedAt` of the Signals received in the range. Schedule reuses source
+health (ADR-0017): same cadences, same judgement, so `onScheduleDays`
+equals `SOURCES_ON_SCHEDULE` for the same range and source. Counts only.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>from</code></td>
+    <td><code>DateTime!</code></td>
+    <td>Start of the range scored.</td>
+  </tr><tr>
+    <td><code>to</code></td>
+    <td><code>DateTime!</code></td>
+    <td>End of the range scored.</td>
+  </tr><tr>
+    <td><code>measuredAt</code></td>
+    <td><code>DateTime!</code></td>
+    <td>The instant freshness is measured at: `to`, or now if sooner.</td>
+  </tr><tr>
+    <td><code>sources</code></td>
+    <td><code>[SourceScorecardSource!]!</code></td>
+    <td>One row per source: every expected feed, even one with no row, and every
+active row of an automated type (api, email, news, webhook). Human-entry
+sources are left out: their Signals are not ingested ones. Expected feeds
+first, in expected-list order, then the others by name.</td>
+  </tr><tr>
+    <td><code>series</code></td>
+    <td><code>[SourceScorecardDay!]!</code></td>
+    <td>Each source of `sources` per measured day, zero-filled, in `sources` order then ascending.</td>
+  </tr></tbody></table><h3 id="type-sourcescorecardday"><code>SourceScorecardDay</code> <span class="type-badge">object</span></h3><p>One source on one measured UTC day.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>source</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>day</code></td>
+    <td><code>DateTime!</code></td>
+    <td>00:00 UTC of the day.</td>
+  </tr><tr>
+    <td><code>signals</code></td>
+    <td><code>Int!</code></td>
+    <td>Ingested Signals received that day.</td>
+  </tr><tr>
+    <td><code>onSchedule</code></td>
+    <td><code>Boolean</code></td>
+    <td>Within its cadence that day; null when no cadence is set.</td>
+  </tr></tbody></table><h3 id="type-sourcescorecardsource"><code>SourceScorecardSource</code> <span class="type-badge">object</span></h3><p>One data source's scorecard over the range.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>source</code></td>
+    <td><code>String!</code></td>
+    <td>`DataSource.name`, e.g. `acled`.</td>
+  </tr><tr>
+    <td><code>registered</code></td>
+    <td><code>Boolean!</code></td>
+    <td>False for an expected feed that has no data source row: its Signals cannot be stored.</td>
+  </tr><tr>
+    <td><code>type</code></td>
+    <td><code>String</code></td>
+    <td>`DataSource.type`; null when not registered.</td>
+  </tr><tr>
+    <td><code>isActive</code></td>
+    <td><code>Boolean</code></td>
+    <td>`DataSource.isActive`; null when not registered.</td>
+  </tr><tr>
+    <td><code>status</code></td>
+    <td><code>SourceScorecardStatus!</code></td>
+    <td>How the source stands on the last measured day.</td>
+  </tr><tr>
+    <td><code>cadenceDays</code></td>
+    <td><code>Int</code></td>
+    <td>The most days that may pass between two deliveries; null = no cadence set.</td>
+  </tr><tr>
+    <td><code>signals</code></td>
+    <td><code>Int!</code></td>
+    <td>Ingested Signals received on the measured days.</td>
+  </tr><tr>
+    <td><code>daysMeasured</code></td>
+    <td><code>Int!</code></td>
+    <td>Days of the range that have ended.</td>
+  </tr><tr>
+    <td><code>daysWithoutSignal</code></td>
+    <td><code>Int!</code></td>
+    <td>Measured days with no ingested Signal.</td>
+  </tr><tr>
+    <td><code>onScheduleDays</code></td>
+    <td><code>Int</code></td>
+    <td>Measured days on which the source was within its cadence; null when no cadence is set.</td>
+  </tr><tr>
+    <td><code>lastPublishedAt</code></td>
+    <td><code>DateTime</code></td>
+    <td>The latest `publishedAt` of an ingested Signal up to `measuredAt`; null when never seen.</td>
+  </tr><tr>
+    <td><code>freshnessSeconds</code></td>
+    <td><code>Float</code></td>
+    <td>Seconds from `lastPublishedAt` to `measuredAt`; null when never seen.</td>
+  </tr><tr>
+    <td><code>ingestLagMedianSeconds</code></td>
+    <td><code>Float</code></td>
+    <td>Median of `collectedAt` minus `publishedAt`, in seconds, over the Signals received in the range; null when none.</td>
+  </tr><tr>
+    <td><code>ingestLagP90Seconds</code></td>
+    <td><code>Float</code></td>
+    <td>90th percentile of the same lag, in seconds; null when none.</td>
+  </tr><tr>
+    <td><code>negativeLagSignals</code></td>
+    <td><code>Int!</code></td>
+    <td>Signals received in the range whose `publishedAt` is after their `collectedAt` (a clock or date-parsing issue).</td>
+  </tr><tr>
+    <td><code>scoredSignals</code></td>
+    <td><code>Int!</code></td>
+    <td>Ingested Signals received in the range that are PROCESSED and carry a relevance. Signals processed before relevance was stored have none and are not counted.</td>
+  </tr><tr>
+    <td><code>relevantSignals</code></td>
+    <td><code>Int</code></td>
+    <td>Of `scoredSignals`, those whose relevance is at least `relevanceThreshold`; null when no threshold was given. The share of relevant Signals is this over `scoredSignals`, unknown when that is 0.</td>
   </tr></tbody></table><h3 id="type-statsbucket"><code>StatsBucket</code> <span class="type-badge">object</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>key</code></td>
     <td><code>String!</code></td>
@@ -9805,15 +10479,17 @@ skipped (an id that no longer resolves to an event).</p><table class="ref-table"
   </tr><tr>
     <td><code>kind</code></td>
     <td><code>String!</code></td>
-    <td>The kind of work, e.g. `event.impact_prior.web` (the web search
-that proposes signals; the name is historical). A Worker claims by exact
+    <td>The kind of work: `event.impact_prior.web` (the web search that
+proposes signals; the name is historical) or `place_name.locate.web`
+(place research for one unresolved place name). A Worker claims by exact
 kind. One request fans out into one Task per enabled source kind. Older
 Tasks may carry the retired whole-prior kinds `event.impact_prior`
 and `event.impact_prior.clear`.</td>
   </tr><tr>
     <td><code>subjectType</code></td>
     <td><code>String!</code></td>
-    <td>The subject's type, e.g. `event`.</td>
+    <td>The subject's type: `event`, or `unresolved_place_name` (a row
+of the Places queue).</td>
   </tr><tr>
     <td><code>subjectId</code></td>
     <td><code>String!</code></td>
@@ -9821,7 +10497,10 @@ and `event.impact_prior.clear`.</td>
   </tr><tr>
     <td><code>payload</code></td>
     <td><code>JSON!</code></td>
-    <td>Per-kind inputs, e.g. `{ &quot;horizonYears&quot;: 10 }`.</td>
+    <td>Per-kind inputs, e.g. `{ &quot;horizonYears&quot;: 10 }`. A place research
+Task carries what the Worker cannot read from the queue:
+`{ name, nameAr, countryCode, stateLocationId, stateName, signalIds }`,
+with the ids of up to 10 of the newest Signals that name the place.</td>
   </tr><tr>
     <td><code>status</code></td>
     <td><code>TaskStatus!</code></td>
@@ -9896,7 +10575,9 @@ heartbeat or completion and stops.</td>
     <td><code>String</code></td>
     <td>Kind-specific result vocabulary. For `event.impact_prior.*`:
 `produced` or `no_prior_found`; for the web kind also
-`no_new_cases` (every case found was already proposed for the Event).</td>
+`no_new_cases` (every case found was already proposed for the Event).
+For `place_name.locate.web`: `found`, `not_found` or
+`not_a_place`.</td>
   </tr><tr>
     <td><code>result</code></td>
     <td><code>JSON</code></td>
@@ -10142,6 +10823,25 @@ country itself.</td>
     <td><code>signals</code></td>
     <td><code>[UnresolvedPlaceNameSignal!]!</code></td>
     <td>The Signals that named it, newest first.<div class="field-args"><span class="arg"><code>first: Int</code> — Max rows to return (1 to 50, default 5).</span></div></td>
+  </tr><tr>
+    <td><code>researchOutcome</code></td>
+    <td><code>PlaceProposalOutcome</code></td>
+    <td>The outcome of the row's newest place proposal. Null when the row has
+none. The queue list reads it with no query per row. Deciders only.</td>
+  </tr><tr>
+    <td><code>researchConfidence</code></td>
+    <td><code>PlaceProposalConfidence</code></td>
+    <td>The confidence of the row's newest place proposal. Null unless its
+outcome is `found`.</td>
+  </tr><tr>
+    <td><code>researchOpen</code></td>
+    <td><code>Boolean!</code></td>
+    <td>Whether a place research Task of the row is PENDING or LEASED.</td>
+  </tr><tr>
+    <td><code>research</code></td>
+    <td><code>PlaceNameResearch!</code></td>
+    <td>Place research on the row: the open Task, if one waits or runs, and
+the newest place proposal. Deciders only (FORBIDDEN for other roles).</td>
   </tr></tbody></table><h3 id="type-unresolvedplacenamesignal"><code>UnresolvedPlaceNameSignal</code> <span class="type-badge">object</span></h3><p>One Signal that named an unresolved place name.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>signalId</code></td>
     <td><code>String!</code></td>
@@ -10560,11 +11260,11 @@ back to the source issue in GlitchTip.</td>
   </tr><tr>
     <td><code>responseBody</code></td>
     <td><code>String</code></td>
-    <td>Truncated response body (max 8 KiB).</td>
+    <td>Short, sanitised snippet of the response body (control characters removed, max 256 characters).</td>
   </tr><tr>
     <td><code>error</code></td>
     <td><code>String</code></td>
-    <td>Network or transport error message, if the request never got a response.</td>
+    <td>Why the attempt failed without a 2xx: a network, TLS or timeout error, a blocked (non-public) target, or a redirect that was not followed.</td>
   </tr><tr>
     <td><code>succeededAt</code></td>
     <td><code>DateTime</code></td>

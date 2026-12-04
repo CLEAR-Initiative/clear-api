@@ -20,6 +20,7 @@ import { logActivity } from "../utils/activity-log.js";
 import { pushToProspects } from "./exponential.js";
 import { sendSignupAcknowledgement } from "./signup-ack.js";
 import { notifyMaintainersOfSignup } from "./signup-notify.js";
+import { redactEmails } from "../utils/log-redact.js";
 
 /**
  * Split a Better Auth display name into first / last so the CRM contact
@@ -61,7 +62,7 @@ export async function onDeveloperSignedUp(user: {
         ? crm.value.reason
         : null;
   if (crmFailure) {
-    console.error(`[auth.signup] CRM prospects sync failed for ${user.email}: ${crmFailure}`);
+    console.error(`[auth.signup] CRM prospects sync failed for user ${user.id}: ${redactEmails(crmFailure, user.email)}`);
     await logActivity(prisma, {
       userId: user.id,
       action: "user.crm_sync_failed",
@@ -71,9 +72,9 @@ export async function onDeveloperSignedUp(user: {
     });
   }
   if (ack.status === "rejected") {
-    console.error(`[auth.signup] acknowledgement threw for ${user.email}:`, ack.reason);
+    console.error(`[auth.signup] acknowledgement threw for user ${user.id}:`, ack.reason);
   }
   if (notify.status === "rejected") {
-    console.error(`[auth.signup] maintainer notification threw for ${user.email}:`, notify.reason);
+    console.error(`[auth.signup] maintainer notification threw for user ${user.id}:`, notify.reason);
   }
 }

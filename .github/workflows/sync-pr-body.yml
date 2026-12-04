@@ -53,7 +53,7 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       LABEL: prod-steps-outstanding
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The generator decides what a human is asked to do before a prod deploy,
       # so it is tested in the same run that uses it.

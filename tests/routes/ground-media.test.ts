@@ -11,7 +11,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { createHash } from "node:crypto";
-import type { Server } from "node:http";
+import { request as httpRequest, type Server } from "node:http";
 
 const { resolveRequestAuthMock, prismaStub, uploadBufferToS3Mock, s3ObjectExistsMock } =
   vi.hoisted(() => {
@@ -62,6 +62,7 @@ const { resolveRequestAuthMock, prismaStub, uploadBufferToS3Mock, s3ObjectExists
 
 vi.mock("../../src/utils/request-auth.js", () => ({
   resolveRequestAuth: resolveRequestAuthMock,
+  resolveRequestAuthOnce: (req: { headers: unknown }) => resolveRequestAuthMock(req.headers),
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaStub }));
@@ -108,6 +109,28 @@ describe("POST /api/ground/media", () => {
     return fetch(url, { method: "POST", body: form });
   }
 
+  /** POST that declares a 50 MB multipart body, sends 1 KB of it and never
+   *  finishes. A route that reads the body first never answers. */
+  function postWithoutBody(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(url, {
+        method: "POST",
+        headers: {
+          "content-type": "multipart/form-data; boundary=x",
+          "content-length": String(50 * 1024 * 1024),
+        },
+      });
+      req.on("response", (res) => {
+        resolve(res.statusCode ?? 0);
+        req.destroy();
+      });
+      req.on("error", (err) => {
+        if ((err as NodeJS.ErrnoException).code !== "ECONNRESET") reject(err);
+      });
+      req.write(`--x\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\n\r\n${"a".repeat(1024)}`);
+    });
+  }
+
   beforeAll(async () => {
     const app = express();
     app.use("/api/ground/media", groundMediaRouter);
@@ -146,6 +169,20 @@ describe("POST /api/ground/media", () => {
     const res = await post(mediaForm({ groupJid: CONSENTED_JID }));
     expect(res.status).toBe(401);
     expect(uploadBufferToS3Mock).not.toHaveBeenCalled();
+  });
+
+  it("401s an unauthenticated caller before reading the body", async () => {
+    resolveRequestAuthMock.mockResolvedValue({ user: null, session: null, authMethod: null });
+    expect(await postWithoutBody()).toBe(401);
+  });
+
+  it("403s a non-machine role before reading the body", async () => {
+    resolveRequestAuthMock.mockResolvedValue({
+      user: { id: "u1", role: "analyst" },
+      session: null,
+      authMethod: "api-key",
+    });
+    expect(await postWithoutBody()).toBe(403);
   });
 
   it("403s a non-machine role (analyst), storing nothing", async () => {
@@ -342,5 +379,20 @@ describe("POST /api/ground/media", () => {
     const body = (await res.json()) as { attached: boolean };
     expect(body.attached).toBe(false);
     expect(prismaStub.__messages[0]!.mediaKeys).toEqual([]);
+  });
+
+  it.each([
+    ["image/jpeg", "image/jpeg"],
+    ["audio/ogg; codecs=opus", "audio/ogg"],
+    ["text/html", "application/octet-stream"],
+    ["image/svg+xml", "application/octet-stream"],
+  ])("stores a %s file as %s", async (sent, stored) => {
+    asPipeline();
+    const form = new FormData();
+    form.append("groupJid", CONSENTED_JID);
+    form.append("file", new Blob([MEDIA_BYTES], { type: sent }), "f.bin");
+    const res = await post(form);
+    expect(res.status).toBe(200);
+    expect(uploadBufferToS3Mock.mock.calls[0]![2]).toBe(stored);
   });
 });

@@ -16,6 +16,11 @@
  * (`TASK_IMPACT_PRIOR_KINDS`). Each Worker claims by exact kind; the
  * retired kinds (`RETIRED_KINDS`) are refused. Nothing marks an Event done.
  *
+ * The second kind is `place_name.locate.web` (place research, D-0296): its
+ * subject is a row of the Places queue, it is requested with
+ * `requestPlaceNameResearch` (unresolvedPlaceName.resolver.ts), and its
+ * typed result is one place proposal per completed Task.
+ *
  * Guards: a requester needs the same rights as `escalateEvent`
  * (`requireTeamContentWriter`); claim / heartbeat / complete / fail need the
  * narrow `worker` role and, after claim, the lease on that Task. Reads use
@@ -40,16 +45,36 @@ import {
 } from "../utils/auth-guard.js";
 import { env } from "../utils/env.js";
 import { logActivity } from "../utils/activity-log.js";
+import { recordDecision } from "../services/decision-records.js";
 import { notifyTaskOutcome } from "../services/task-notifications.js";
 import { acceptCase } from "../services/case-acceptance.js";
 import { resolveEventCountryId } from "../utils/event-country.js";
 import { computeImpactPriors } from "../services/computed-impact-prior.js";
-import { IMPACT_PRIOR_KIND, impactPriorSource, isImpactPriorKind, isRetiredKind } from "../utils/task-kinds.js";
+import {
+  IMPACT_PRIOR_KIND,
+  PLACE_NAME_SUBJECT,
+  PLACE_RESEARCH_KIND,
+  impactPriorSource,
+  isImpactPriorKind,
+  isPlaceResearchKind,
+  isRetiredKind,
+} from "../utils/task-kinds.js";
+import {
+  assertPointInRowCountry,
+  topUpPlaceResearchTasks,
+  validateMethodVersion,
+  validatePlaceProposal,
+  type PlaceProposalInput,
+} from "../services/place-research.js";
+import { assertUnderDailyRequestCap } from "../utils/task-request-cap.js";
+import { RESOLVABLE_STATUSES } from "../services/place-names.js";
+import { placeNameInScope, requirePlaceNameDecider } from "../utils/place-name-access.js";
 import {
   validateCases,
   type CaseProposalInput,
   type ValidCase,
 } from "../utils/case-proposals.js";
+import { isPipelineCaller } from "../utils/pipeline-caller.js";
 
 export { IMPACT_PRIOR_KIND };
 const EVENT_SUBJECT = "event";
@@ -67,12 +92,6 @@ interface TaskUsageInput {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
-}
-
-/** Start of the current UTC day — the window the per-requester cap counts
- *  over (same anchor as the daily Agent budget). */
-function utcMidnight(now: Date): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
 /** Usage as a Worker reports it, validated like recordConversationTurnUsage:
@@ -635,7 +654,19 @@ export const taskResolvers = {
     task: async (_parent: unknown, args: { id: string }, context: Context) => {
       const user = requireContentReader(context);
       const task = await context.prisma.task.findUnique({ where: { id: args.id } });
-      return task ? redactForViewer(task, user) : null;
+      if (!task) return null;
+      // A place research Task carries queue data in its payload (the name,
+      // the state, Signal ids), and the Places queue is deciders' only. Its
+      // readers are the Workers, the requester, and the deciders of the row.
+      if (isPlaceResearchKind(task.kind) && user.role !== WORKER_ROLE && task.requesterId !== user.id) {
+        const { scope } = await requirePlaceNameDecider(context);
+        const row = await context.prisma.unresolvedPlaceNames.findUnique({
+          where: { id: task.subjectId },
+          select: { stateLocationId: true, countryLocationId: true },
+        });
+        if (!row || !placeNameInScope(scope, row)) throw forbidden("This place name is outside your team's area");
+      }
+      return redactForViewer(task, user);
     },
 
     eventTasks: async (_parent: unknown, args: { eventId: string }, context: Context) => {
@@ -749,17 +780,7 @@ export const taskResolvers = {
         // requester made since UTC midnight — the Tasks of one request
         // share a requestId — whatever became of them. Checked after the
         // dedupe: handing back already-open Tasks costs nothing.
-        const cap = env.TASK_REQUEST_DAILY_CAP;
-        const today = await context.prisma.task.groupBy({
-          by: ["requestId"],
-          where: { requesterId: user.id, createdAt: { gte: utcMidnight(new Date()) } },
-        });
-        if (today.length >= cap) {
-          throw forbidden(
-            `Daily enrichment request cap reached: ${cap} requests per day. Try again after 00:00 UTC.`,
-            "DAILY_CAP",
-          );
-        }
+        await assertUnderDailyRequestCap(context.prisma, user.id);
 
         // One requestId for the whole fan-out, created atomically: either
         // every missing kind lands or none does, so a failure midway never
@@ -776,7 +797,7 @@ export const taskResolvers = {
           requestId,
           // A signed-in person is `user`; an API-key caller is `api`.
           // Nothing writes `rule` yet.
-          origin: context.authMethod === "api-key" ? "api" : "user",
+          origin: isPipelineCaller(context) ? "api" : "user",
           requesterId: user.id,
           teamId: args.teamId ?? null,
           maxAttempts: env.TASK_MAX_ATTEMPTS,
@@ -871,12 +892,34 @@ export const taskResolvers = {
       const now = new Date();
       const decision = { state: args.decision, decidedById: user.id, decidedAt: now, decisionRationale: rationale };
       let createdEvent = false;
-      if (args.decision === "rejected") {
-        const { count } = await context.prisma.caseProposal.updateMany({
-          where: { id: existing.id, state: "proposed" },
-          data: decision,
+      // The decision is recorded in the same transaction as the change
+      // (ADR-0024): no record, no decision.
+      const record = (tx: Prisma.TransactionClient, result: { signalId: string; eventId: string } | null) =>
+        recordDecision(tx, {
+          decider: { kind: "context", context },
+          decisionType: "CASE_PROPOSAL_DECIDED",
+          subjectType: "case_proposal",
+          subjectId: existing.id,
+          decidedAt: now,
+          rationale,
+          payload: {
+            decision: args.decision,
+            eventId: existing.eventId,
+            taskId: existing.taskId,
+            sourceUrl: existing.sourceUrl,
+            resultSignalId: result?.signalId ?? null,
+            resultEventId: result?.eventId ?? null,
+          },
         });
-        if (count === 0) throw conflict("CaseProposal was decided meanwhile");
+      if (args.decision === "rejected") {
+        await context.prisma.$transaction(async (tx) => {
+          const { count } = await tx.caseProposal.updateMany({
+            where: { id: existing.id, state: "proposed" },
+            data: decision,
+          });
+          if (count === 0) throw conflict("CaseProposal was decided meanwhile");
+          await record(tx, null);
+        });
       } else {
         // The requesting Event's country: where a historical Event without a
         // resolved place sits, and the context a reused Signal's Event must share.
@@ -898,6 +941,7 @@ export const taskResolvers = {
             where: { id: existing.id },
             data: { resultSignalId: result.signalId, resultEventId: result.eventId },
           });
+          await record(tx, result);
           return result.createdEvent;
         });
       }
@@ -992,6 +1036,26 @@ export const taskResolvers = {
       }
       const limit = Math.min(Math.max(args.limit ?? 1, 1), env.TASK_CLAIM_MAX);
       const leaseMinutes = env.TASK_LEASE_MINUTES;
+
+      // Automatic place research (#1726). There is no scheduler: a Worker
+      // that looks for work first tops the queue up from the rows that are
+      // due. A failure here never costs the Worker its claim; the next claim
+      // tries again.
+      if (isPlaceResearchKind(args.kind)) {
+        try {
+          const created = await topUpPlaceResearchTasks(context.prisma, {
+            minSignals: env.PLACE_RESEARCH_AUTO_MIN_SIGNALS,
+            dailyCap: env.PLACE_RESEARCH_AUTO_DAILY_CAP,
+          });
+          // No activity-log row: that log records what a person did. The
+          // Task itself (origin `rule`, no requester) is the record.
+          if (created.length > 0) {
+            console.info(`[claimTasks] automatic place research: ${created.length} Task(s) created`);
+          }
+        } catch (err) {
+          console.error("[claimTasks] could not top up the place research queue:", err);
+        }
+      }
 
       const sweptToFailed: string[] = [];
       const claimedIds = await context.prisma.$transaction(async (tx) => {
@@ -1115,6 +1179,11 @@ export const taskResolvers = {
     // CaseProposals in the same transaction; the outcome is `produced`. The
     // whole-prior `impactPrior` input is retired (2026-10-08): the
     // ImpactPrior is computed from history, never proposed.
+    //
+    // A `place_name.locate.web` Task completes with `place` (D-0296): one
+    // row in `place_name_proposals`, written in the same transaction; the
+    // Task's outcome is the proposal's. A point outside the row's country is
+    // refused before anything is written, and the Task stays leased.
     completeTask: async (
       _parent: unknown,
       args: {
@@ -1123,6 +1192,7 @@ export const taskResolvers = {
         result: Prisma.InputJsonValue;
         usage?: TaskUsageInput | null;
         cases?: CaseProposalInput[] | null;
+        place?: PlaceProposalInput | null;
         methodVersion?: string | null;
       },
       context: Context,
@@ -1139,6 +1209,37 @@ export const taskResolvers = {
       if (args.cases && !isWebCaseTask) {
         throw badInput(`Cases can only complete an "${IMPACT_PRIOR_KIND}.web" Task, not "${task.kind}"`);
       }
+      const isPlaceTask = isPlaceResearchKind(task.kind) && task.subjectType === PLACE_NAME_SUBJECT;
+      if (args.place && !isPlaceTask) {
+        throw badInput(`A place can only complete a "${PLACE_RESEARCH_KIND}" Task, not "${task.kind}"`);
+      }
+      if (isPlaceTask && !args.place) {
+        throw badInput(`A "${PLACE_RESEARCH_KIND}" Task completes with place; to give it up, fail the Task`);
+      }
+      // A completion for a row that is closed already (resolved, or not a
+      // place) is cancelled and stores nothing. A close cancels the row's
+      // open Task in its own transaction, so this is the fence behind it:
+      // a Task of a row that was closed before that rule existed.
+      if (isPlaceTask) {
+        const subject = await context.prisma.unresolvedPlaceNames.findUnique({
+          where: { id: task.subjectId },
+          select: { status: true },
+        });
+        const resolvable: readonly string[] = RESOLVABLE_STATUSES;
+        if (subject && !resolvable.includes(subject.status)) {
+          return cancelLeasedTask(context.prisma, task.id, user.id, args.leaseToken);
+        }
+      }
+      const place = args.place ? validatePlaceProposal(args.place) : null;
+      const placeMethodVersion = place ? validateMethodVersion(args.methodVersion) : "";
+      if (place?.outcome === "found") {
+        const row = await context.prisma.unresolvedPlaceNames.findUnique({
+          where: { id: task.subjectId },
+          select: { countryCode: true, countryLocationId: true },
+        });
+        if (!row) throw notFound("Unresolved place name");
+        await assertPointInRowCountry(context.prisma, row, place.latitude!, place.longitude!);
+      }
       const caseMethodVersion = args.methodVersion?.trim() ?? "";
       if (args.cases && args.cases.length > 0 && !caseMethodVersion) {
         throw badInput("methodVersion is required with cases");
@@ -1151,7 +1252,13 @@ export const taskResolvers = {
       // the Worker looked and found nothing: the Task records it, no row is
       // written. An empty `cases` list is the same "looked and found nothing".
       const produced = cases.length > 0;
-      const outcome = !isImpactPriorTask ? null : produced ? "produced" : "no_prior_found";
+      const outcome = place
+        ? place.outcome
+        : !isImpactPriorTask
+          ? null
+          : produced
+            ? "produced"
+            : "no_prior_found";
 
       // How many proposed signals this completion wrote, for the notification.
       let proposedSignals = 0;
@@ -1169,6 +1276,23 @@ export const taskResolvers = {
         });
         // A cancel that landed mid-write won: nothing is produced.
         if (completed.status === "CANCELLED") return completed;
+        if (place) {
+          await tx.placeNameProposals.create({
+            data: {
+              unresolvedPlaceNameId: task.subjectId,
+              taskId: task.id,
+              outcome: place.outcome,
+              latitude: place.latitude,
+              longitude: place.longitude,
+              nameFound: place.nameFound,
+              confidence: place.confidence,
+              reason: place.reason,
+              sources: place.sources as unknown as Prisma.InputJsonArray,
+              methodVersion: placeMethodVersion,
+            },
+          });
+          return completed;
+        }
         const inserted = await writeCases(tx, task, cases, caseMethodVersion);
         proposedSignals += inserted;
         // Every case was a URL already proposed for this Event: the Worker
@@ -1181,7 +1305,8 @@ export const taskResolvers = {
       });
       // The fan-out (V2): requester, team analysts and platform admins hear
       // the outcome once the row is committed, never inside the transaction.
-      if (completed.status === "COMPLETED") {
+      // A place proposal is read in the Places pane: nobody is notified.
+      if (completed.status === "COMPLETED" && !isPlaceTask) {
         void notifyTaskOutcome(context.prisma, { ...completed, proposedSignals }, "completed");
       }
       return completed;

@@ -68,7 +68,9 @@ bun run seed
 `bun run seed` loads sample locations, disaster types, data sources, signals, events, alerts and
 demo accounts, and prints the demo logins. It includes a global admin from `ADMIN_EMAIL` /
 `ADMIN_PASSWORD`. It **deletes existing locations, signals, events, alerts, organisations and
-related rows first**, so run it only on a disposable local database.
+related rows first**, so run it only on a disposable local database. It refuses to run unless
+`NODE_ENV=development` (or `ALLOW_FULL_SEED=1` for a throwaway database), because its demo
+passwords are public.
 
 **6. Run the server.**
 
@@ -240,6 +242,8 @@ Write "None", or list each step the code needs but no code performs: the exact c
 and a `- [ ] prod` checkbox, and a link to the ticket that tracks the prod step. CI fails the PR while
 the section is blank. You own each step until prod is ticked. Prefer code to a manual step: a row
 that code looks up by name ships as a migration, not only in `prisma/seed.ts`.
+
+If a PR into `dev` is opened without the section (`gh pr create --body` skips the template), `pr-body.yml` adds an empty one and comments. Write exactly `None` when nothing is done by hand; a reason that names `dev`, `prod` or `staging` is read as a step.
 
 ### Shipping to prod
 

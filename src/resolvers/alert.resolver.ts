@@ -6,6 +6,8 @@ import {
   requireContentReader,
   requireRole,
   requireAdminOrTeamAnalystForLocations,
+  PIPELINE_ROLE,
+  isPipelineRole,
 } from "../utils/auth-guard.js";
 import { logActivity } from "../utils/activity-log.js";
 import { getLocationIdsWithDescendants } from "../utils/geo-resolve.js";
@@ -13,22 +15,16 @@ import { buildEventLocationFilterForTeam } from "../utils/location-scope.js";
 import { env } from "../utils/env.js";
 import { minSeverityFilterFor } from "../utils/alert-severity.js";
 import { anyTypeNrcRelevant } from "../utils/nrc-relevance.js";
-import { getEmailProvider } from "../services/messaging/registry.js";
-import { alertNotification } from "../services/messaging/templates.js";
+import { enqueueAlertEmails, flushAlertEmailQueue } from "../services/alert-email.js";
 import { fanOutAlertWebhooks } from "../services/webhook/alert-fanout.js";
 import { onsetAtRaise, runKindOf } from "../services/event-facts-log.js";
 import type { RunKind } from "../services/signal-location-outcomes.js";
 import {
-  severityToLabel,
-  formatCount,
-  resolveEmailLocation,
-  resolveEventTypeLabel,
-  fetchEventSignalLocations,
   fetchEventLocalizedText,
   normaliseUserLocale,
-  localizeLocationNames,
-  pickLocalizedName,
 } from "../utils/alert-email-helpers.js";
+import { isPipelineCaller } from "../utils/pipeline-caller.js";
+import { recordDecisionIfPerson } from "../services/decision-records.js";
 
 interface CreateAlertInput {
   eventId: string;
@@ -40,6 +36,122 @@ interface CreateAlertInput {
 
 interface UpdateAlertInput {
   status?: AlertStatus;
+}
+
+/**
+ * Work out who an about-to-be-created Alert should notify. Reads only — no
+ * writes, no `alert.id` — so it can run BEFORE the Alert exists and its result
+ * can be written in the same transaction as the Alert row.
+ *
+ * That ordering is the point. Fanning out after the Alert committed meant the
+ * two could disagree: a fan-out that failed left an Alert whose subscribers
+ * were never told, and `createAlert`'s idempotent early return then refused to
+ * repair it (clear #1731). Every attempt to detect that state after the fact
+ * went wrong in a different way — the Alert row looks finished, inbox rows are
+ * legitimately absent for an Alert with only webhook subscribers, and a marker
+ * on the Alert is not written by the other paths that raise one
+ * (`escalateEvent`). Making the fan-out part of the Alert's own transaction
+ * removes the question instead of answering it.
+ *
+ * Returns null when there is nobody to notify, which is not an error: an event
+ * with no locations, no types, or no matching subscription.
+ */
+async function planAlertFanOut(
+  context: Context,
+  event: {
+    id: string;
+    title: string | null;
+    description: string | null;
+    types: string[];
+    severity: number | null;
+    originId: string | null;
+    destinationId: string | null;
+    locationId: string | null;
+  },
+): Promise<{
+  userIds: string[];
+  recipients: Array<{ id: string; language: string | null }>;
+  emailUserIds: string[];
+  titleFor: (locale: string | null) => string;
+} | null> {
+  const eventLocationIds = [event.originId, event.destinationId, event.locationId].filter(
+    (id): id is string => id !== null,
+  );
+
+  console.log(
+    `[createAlert] Event ${event.id}: types=${JSON.stringify(event.types)}, locationIds=${JSON.stringify(eventLocationIds)}`,
+  );
+  if (eventLocationIds.length === 0) {
+    console.log("[createAlert] No locations on event - skipping subscriber notifications");
+    return null;
+  }
+  if (event.types.length === 0) {
+    console.log("[createAlert] No types on event - skipping subscriber notifications");
+    return null;
+  }
+
+  // Expand locations to include ancestors so country-level subscriptions
+  // match district-level alerts.
+  const allLocationIds = new Set(eventLocationIds);
+  const locations = await context.prisma.locations.findMany({
+    where: { id: { in: eventLocationIds } },
+    select: { id: true, name: true, ancestorIds: true },
+  });
+  for (const loc of locations) {
+    for (const aid of loc.ancestorIds) allLocationIds.add(aid);
+  }
+
+  const locationNames = locations.map((l) => l.name).join(", ");
+  console.log(
+    `[createAlert] Searching subscribers for types=${JSON.stringify(event.types)}, locations=[${locationNames}] (${allLocationIds.size} IDs including ancestors)`,
+  );
+
+  // Unknown (null) severity reaches only "all severities" subscribers.
+  const subscriptions = await context.prisma.userAlertSubscriptions.findMany({
+    where: {
+      active: true,
+      frequency: "immediately",
+      alertType: { in: event.types },
+      locationId: { in: [...allLocationIds] },
+      minSeverity: minSeverityFilterFor(event.severity),
+    },
+    select: { userId: true },
+  });
+
+  const userIds = [...new Set(subscriptions.map((s) => s.userId))];
+  console.log(
+    `[createAlert] Found ${subscriptions.length} subscriptions → ${userIds.length} unique users`,
+  );
+  if (userIds.length === 0) {
+    console.log(
+      `[createAlert] No subscribers found for locations=[${locationNames}] and types=${JSON.stringify(event.types)}`,
+    );
+    return null;
+  }
+
+  // Each recipient's language drives their in-app notification text;
+  // `emailNotification` decides whose email is queued.
+  const users = await context.prisma.user.findMany({
+    where: { id: { in: userIds } },
+    select: { id: true, name: true, email: true, language: true, emailNotification: true },
+  });
+  const uniqueLocales = [...new Set(users.map((u) => normaliseUserLocale(u.language)))];
+  const localizedText = await fetchEventLocalizedText(
+    context.prisma,
+    event.id,
+    event.title,
+    event.description,
+    uniqueLocales,
+  );
+  const fallbackTitle = event.types[0] ?? "Alert";
+
+  return {
+    userIds,
+    recipients: users.map((u) => ({ id: u.id, language: u.language })),
+    emailUserIds: users.filter((u) => u.emailNotification && u.email).map((u) => u.id),
+    titleFor: (locale) =>
+      localizedText.get(normaliseUserLocale(locale))?.title ?? fallbackTitle,
+  };
 }
 
 export const alertResolvers = {
@@ -112,7 +224,8 @@ export const alertResolvers = {
       // Elevated gate, scoped to the alert's event locations: a global admin
       // (the pipeline authenticates as one via API key) passes, else the caller
       // must be a team analyst whose location scope covers the event.
-      await requireAdminOrTeamAnalystForLocations(context, [
+      // clear-pipeline's service role writes this too (#430).
+      if (!isPipelineRole(context.user)) await requireAdminOrTeamAnalystForLocations(context, [
         event.originId,
         event.destinationId,
         event.locationId,
@@ -144,32 +257,102 @@ export const alertResolvers = {
         where: { eventId: input.eventId },
         orderBy: { id: "asc" }, // deterministic: earliest wins
       });
-      const alert = existingAlert
-        ? (input.status && input.status !== existingAlert.status
-            ? await context.prisma.alerts.update({
-                where: { id: existingAlert.id },
-                data: { status: input.status },
-              })
-            : existingAlert)
-        : await context.prisma.alerts.create({
-            data: {
+
+      // An alert that already exists never fans out again — its subscribers
+      // were told on the original create and must not be spammed on a retry.
+      // Nothing below this point runs for one, which is also why the fan-out
+      // has to be atomic with the create: there is no second chance at it.
+      if (existingAlert) {
+        const statusChange = !!input.status && input.status !== existingAlert.status;
+        if (!statusChange) return existingAlert;
+        // A person changing an Alert's status is a decision (ADR-0024),
+        // recorded with the write. The pipeline's alerts are not.
+        return await context.prisma.$transaction(async (tx) => {
+          const row = await tx.alerts.update({
+            where: { id: existingAlert.id },
+            data: { status: input.status! },
+          });
+          await recordDecisionIfPerson(tx, context, {
+            decisionType: "ALERT_UPDATED",
+            subjectType: "alert",
+            subjectId: row.id,
+            payload: {
               eventId: input.eventId,
-              status: input.status ?? "draft",
-              // The onset the Alert is raised on, and the kind of run that
-              // raises it (ADR-0021). Set once: a retry returns the Alert
-              // that exists and changes neither.
-              ...onsetAtRaise(event),
-              raisedByRunKind: context.authMethod === "api-key" ? runKindOf(input) : null,
+              status: row.status,
+              previousStatus: existingAlert.status,
             },
           });
+          return row;
+        });
+      }
 
-      // Skip the notification fan-out when the alert already existed -
-      // subscribers were notified on the original create, we don't want
-      // to spam them on every retry.
-      if (existingAlert) return alert;
+      // ── A brand-new alert ────────────────────────────────────────────────
+      //
+      // Only PUBLISHED alerts notify. draft/archived are deliberately silent —
+      // the pipeline creates archived alerts to record a suppressed (stale /
+      // backdated) event without emailing anyone. Fanning out on any status
+      // caused a cutover alert storm (40+ emails for weeks-old backfilled
+      // events). The activity log below still records the create regardless.
+      //
+      // The plan is read-only and computed BEFORE the alert exists, so the
+      // alert row and everything that must accompany it commit together.
+      const status = input.status ?? "draft";
+      const plan = status === "published" ? await planAlertFanOut(context, event) : null;
 
-      // First-time creation only — record one activity entry per alert,
-      // not one per retry/escalation.
+      const alert = await context.prisma.$transaction(async (tx) => {
+        const row = await tx.alerts.create({
+          data: {
+            eventId: input.eventId,
+            status,
+            // The onset the Alert is raised on, and the kind of run that
+            // raises it (ADR-0021). Set once: a retry returns the Alert
+            // that exists and changes neither.
+            ...onsetAtRaise(event),
+            raisedByRunKind: isPipelineCaller(context) ? runKindOf(input) : null,
+          },
+        });
+        // A person raising an Alert is a decision (ADR-0024).
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "ALERT_RAISED",
+          subjectType: "alert",
+          subjectId: row.id,
+          payload: { eventId: input.eventId, status: row.status, previousStatus: null },
+        });
+
+        if (plan) {
+          // The inbox row, the in-app notification and the QUEUED email, with
+          // the alert itself. Email is queued rather than sent: sending inline
+          // made a burst of alerts a burst of mail (48 alerts in 3.7s put 48
+          // messages in every matching inbox, clear #1731), and only the flush
+          // can see a recipient's whole load for the window and roll it up.
+          await tx.userAlerts.createMany({
+            data: plan.userIds.map((userId) => ({ userId, alertId: row.id })),
+            skipDuplicates: true,
+          });
+          await tx.notifications.createMany({
+            data: plan.recipients.map((r) => ({
+              userId: r.id,
+              message: `New alert: ${plan.titleFor(r.language)}`,
+              notificationType: "alert",
+              actionUrl: eventLink(event.id, "inbox"),
+              actionText: "View Alert",
+            })),
+          });
+          if (plan.emailUserIds.length > 0) {
+            await enqueueAlertEmails(tx, row.id, plan.emailUserIds);
+          }
+        }
+        return row;
+      });
+
+      if (plan) {
+        console.log(
+          `[createAlert] fan-out: ${plan.userIds.length} userAlert row(s), ` +
+            `${plan.recipients.length} notification(s), ${plan.emailUserIds.length} email(s) queued`,
+        );
+      }
+
+      // One activity entry per alert, not one per retry/escalation.
       const actor = context.user;
       if (actor) {
         void logActivity(context.prisma, {
@@ -185,227 +368,15 @@ export const alertResolvers = {
         });
       }
 
-      // Only PUBLISHED alerts notify. draft/archived are deliberately silent —
-      // the pipeline creates archived alerts to record a suppressed (stale /
-      // backdated) event without emailing anyone. Fanning out on any status
-      // caused a cutover alert storm (40+ emails for weeks-old backfilled events).
-      // The activity log above still records the create regardless of status.
       if (alert.status !== "published") return alert;
-
-      // Fan out notifications to immediate subscribers
-      const eventLocationIds = [
-        event.originId,
-        event.destinationId,
-        event.locationId,
-      ].filter((id): id is string => id !== null);
-
-      console.log(`[createAlert] Event ${event.id}: types=${JSON.stringify(event.types)}, locationIds=${JSON.stringify(eventLocationIds)}`);
-
-      if (eventLocationIds.length === 0) {
-        console.log("[createAlert] No locations on event - skipping subscriber notifications");
-      } else if (event.types.length === 0) {
-        console.log("[createAlert] No types on event - skipping subscriber notifications");
-      }
-
-      if (eventLocationIds.length > 0 && event.types.length > 0) {
-        // Expand locations to include ancestors so country-level subscriptions
-        // match district-level alerts
-        const allLocationIds = new Set(eventLocationIds);
-        const locations = await context.prisma.locations.findMany({
-          where: { id: { in: eventLocationIds } },
-          select: { id: true, name: true, level: true, population: true, ancestorIds: true },
-        });
-        for (const loc of locations) {
-          for (const aid of loc.ancestorIds) allLocationIds.add(aid);
-        }
-
-        const locationNames = locations.map((l) => l.name).join(", ");
-        console.log(`[createAlert] Searching subscribers for types=${JSON.stringify(event.types)}, locations=[${locationNames}] (${allLocationIds.size} IDs including ancestors)`);
-
-        // Unknown (null) severity reaches only "all severities" subscribers.
-        const subscriptions = await context.prisma.userAlertSubscriptions.findMany({
-          where: {
-            active: true,
-            frequency: "immediately",
-            alertType: { in: event.types },
-            locationId: { in: [...allLocationIds] },
-            minSeverity: minSeverityFilterFor(event.severity),
-          },
-          select: { userId: true },
-        });
-
-        const uniqueUserIds = [...new Set(subscriptions.map((s) => s.userId))];
-        console.log(`[createAlert] Found ${subscriptions.length} subscriptions → ${uniqueUserIds.length} unique users`);
-
-        if (uniqueUserIds.length === 0) {
-          console.log(`[createAlert] No subscribers found for locations=[${locationNames}] and types=${JSON.stringify(event.types)}`);
-        }
-
-        if (uniqueUserIds.length > 0) {
-          const fallbackTitle = event.types[0] ?? "Alert";
-          const alertUrl = eventLink(event.id, "email", env.FRONTEND_URL);
-
-          // 1. Populate userAlerts join table
-          await context.prisma.userAlerts.createMany({
-            data: uniqueUserIds.map((userId) => ({
-              userId,
-              alertId: alert.id,
-            })),
-            skipDuplicates: true,
-          });
-          console.log(`[createAlert] Created ${uniqueUserIds.length} userAlert records`);
-
-          // Pull every recipient's language up front — drives both the
-          // in-app notification message text below and the per-recipient
-          // email body further down. One Prisma query covers both.
-          const recipients = await context.prisma.user.findMany({
-            where: { id: { in: uniqueUserIds } },
-            select: { id: true, name: true, email: true, language: true, emailNotification: true },
-          });
-          const uniqueLocales = [
-            ...new Set(recipients.map((r) => normaliseUserLocale(r.language))),
-          ];
-          const localizedText = await fetchEventLocalizedText(
-            context.prisma,
-            event.id,
-            event.title,
-            event.description,
-            uniqueLocales,
-          );
-          const titleFor = (locale: string) =>
-            localizedText.get(normaliseUserLocale(locale))?.title ?? fallbackTitle;
-          const descriptionFor = (locale: string) =>
-            localizedText.get(normaliseUserLocale(locale))?.description ?? event.description;
-
-          // 2. Create in-app notifications (per-recipient so each user
-          // sees the title in their own language).
-          await context.prisma.notifications.createMany({
-            data: recipients.map((r) => ({
-              userId: r.id,
-              message: `New alert: ${titleFor(r.language)}`,
-              notificationType: "alert",
-              actionUrl: eventLink(event.id, "inbox"),
-              actionText: "View Alert",
-            })),
-          });
-          console.log(`[createAlert] Created ${recipients.length} in-app notifications`);
-
-          // 3. Send email notifications (fire-and-forget)
-          const emailUsers = recipients.filter((r) => r.emailNotification);
-
-          console.log(`[createAlert] ${emailUsers.length}/${uniqueUserIds.length} users have email notifications enabled`);
-
-          if (emailUsers.length > 0) {
-            const emailList = emailUsers.map((u) => u.email).join(", ");
-            console.log(`[createAlert] Sending emails to: ${emailList}`);
-            const primaryLoc =
-              locations.find((l) => l.id === event.locationId) ??
-              locations.find((l) => l.id === event.originId) ??
-              locations.find((l) => l.id === event.destinationId) ??
-              null;
-            const [emailLoc, eventTypeLabel, signalLocs] = await Promise.all([
-              resolveEmailLocation(context.prisma, primaryLoc),
-              resolveEventTypeLabel(context.prisma, event.types),
-              fetchEventSignalLocations(context.prisma, event.id),
-            ]);
-
-            // Every location id that will appear in any per-recipient
-            // email — used as the input set for the one-shot batched
-            // localized-name lookup below.
-            const locIdsForLocalization = [
-              ...(primaryLoc?.id ? [primaryLoc.id] : []),
-              ...(emailLoc?.id ? [emailLoc.id] : []),
-              ...signalLocs.ids,
-            ];
-            const localizedNames = await localizeLocationNames(
-              context.prisma,
-              locIdsForLocalization,
-              uniqueLocales,
-            );
-
-            const severityLabel = severityToLabel(event.severity);
-            const populationStr = emailLoc?.population
-              ? formatCount(emailLoc.population)
-              : null;
-            const affectedPeopleStr =
-              event.populationAffected != null
-                ? formatCount(event.populationAffected)
-                : null;
-
-            void (async () => {
-              try {
-                const emailProvider = await getEmailProvider();
-                await emailProvider.sendBulk(
-                  emailUsers
-                    .filter((u) => u.email)
-                    .map((u) => {
-                      // Per-recipient locale: title, description, AND
-                      // every location name swap to the user's
-                      // language when a translation row exists,
-                      // otherwise canonical English.
-                      const recipientLocale = normaliseUserLocale(u.language);
-                      const localizedSignalNames = signalLocs.ids.map(
-                        (id, idx) =>
-                          pickLocalizedName(
-                            localizedNames,
-                            id,
-                            recipientLocale,
-                            signalLocs.names[idx] ?? null,
-                          ) ?? signalLocs.names[idx],
-                      ).filter((n): n is string => !!n);
-                      const emailExtras = {
-                        severity: severityLabel,
-                        eventType: eventTypeLabel,
-                        locationName: pickLocalizedName(
-                          localizedNames,
-                          emailLoc?.id,
-                          recipientLocale,
-                          emailLoc?.name ?? null,
-                        ),
-                        population: populationStr,
-                        affectedPeople: affectedPeopleStr,
-                        // Event's primary location is already an A2 district.
-                        districtName: pickLocalizedName(
-                          localizedNames,
-                          primaryLoc?.id,
-                          recipientLocale,
-                          primaryLoc?.name ?? null,
-                        ),
-                        signalLocations: localizedSignalNames,
-                        signalLocationsOverflow: signalLocs.overflow,
-                        // Drives the template's chrome (greeting, labels,
-                        // CTA, subject, html dir/lang).
-                        locale: recipientLocale,
-                      };
-                      const content = alertNotification(
-                        u.name,
-                        titleFor(u.language),
-                        descriptionFor(u.language),
-                        alertUrl,
-                        emailExtras,
-                      );
-                      return {
-                        to: u.email!,
-                        subject: content.subject,
-                        textBody: content.textBody,
-                        htmlBody: content.htmlBody,
-                      };
-                    }),
-                );
-                console.log(`[createAlert] Email sent successfully to ${emailUsers.length} users`);
-              } catch (err) {
-                console.error("[createAlert] Failed to send alert emails:", err);
-              }
-            })();
-          } else {
-            console.log("[createAlert] No users with email notifications enabled - skipping emails");
-          }
-        }
-      }
 
       // Fan out to team-configured `clear_alert` webhooks alongside email.
       // Fire-and-forget: webhook delivery (async, retried) must never block or
       // fail alert creation. Matching + delivery live in the service.
+      //
+      // Reached only on a brand-new published alert — an existing one returned
+      // far above — so a subscriber gets one `alert.created` message, not one
+      // per retry. Delivery itself is retried inside the service.
       try {
         const webhookCount = await fanOutAlertWebhooks(
           context.prisma,
@@ -451,11 +422,22 @@ export const alertResolvers = {
         alertEvent?.locationId,
       ]);
 
-      return context.prisma.alerts.update({
-        where: { id },
-        data: {
-          status: input.status ?? undefined,
-        },
+      return context.prisma.$transaction(async (tx) => {
+        const updated = await tx.alerts.update({
+          where: { id },
+          data: {
+            status: input.status ?? undefined,
+          },
+        });
+        if (updated.status !== existing.status) {
+          await recordDecisionIfPerson(tx, context, {
+            decisionType: "ALERT_UPDATED",
+            subjectType: "alert",
+            subjectId: id,
+            payload: { eventId: existing.eventId, status: updated.status, previousStatus: existing.status },
+          });
+        }
+        return updated;
       });
     },
 
@@ -475,7 +457,16 @@ export const alertResolvers = {
         });
       }
 
-      await context.prisma.alerts.delete({ where: { id: args.id } });
+      await context.prisma.$transaction(async (tx) => {
+        await tx.alerts.delete({ where: { id: args.id } });
+        // The record outlives the Alert: it is the only trace of who removed it.
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "ALERT_DELETED",
+          subjectType: "alert",
+          subjectId: args.id,
+          payload: { eventId: existing.eventId, status: existing.status },
+        });
+      });
       return true;
     },
 
@@ -484,12 +475,34 @@ export const alertResolvers = {
      * `olderThanDays` (default 14). One SQL UPDATE via Prisma updateMany.
      * Only targets non-archived alerts so repeat runs are idempotent.
      */
+    flushAlertEmails: async (
+      _parent: unknown,
+      args: { digestThreshold?: number; windowMinutes?: number; maxRecipients?: number },
+      context: Context,
+    ) => {
+      requireRole(context, ["admin", PIPELINE_ROLE]);
+
+      for (const [name, value] of Object.entries(args)) {
+        if (value == null) continue;
+        if (!Number.isInteger(value) || value < 1) {
+          throw new GraphQLError(`${name} must be a positive integer`, {
+            extensions: { code: "BAD_USER_INPUT" },
+          });
+        }
+      }
+
+      return flushAlertEmailQueue(context.prisma, {
+        digestThreshold: args.digestThreshold ?? undefined,
+        windowMinutes: args.windowMinutes ?? undefined,
+        maxRecipients: args.maxRecipients ?? undefined,
+      });
+    },
     archiveStaleAlerts: async (
       _parent: unknown,
       args: { olderThanDays?: number },
       context: Context,
     ) => {
-      requireRole(context, ["admin"]);
+      requireRole(context, ["admin", PIPELINE_ROLE]);
 
       const days = args.olderThanDays ?? 14;
       if (!Number.isFinite(days) || days < 1) {

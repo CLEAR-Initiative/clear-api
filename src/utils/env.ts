@@ -10,10 +10,7 @@ import { isRetiredKind } from "./task-kinds.js";
  * crashes clear-api on boot.
  */
 const optionalUrl = () =>
-  z.preprocess(
-    (v) => (v === "" ? undefined : v),
-    z.string().url().optional(),
-  );
+  z.preprocess((v) => (v === "" ? undefined : v), z.string().url().optional());
 
 /**
  * Reduce a server base URL to a bare origin.
@@ -96,13 +93,15 @@ const envSchema = z.object({
     .default("")
     .transform((s) => {
       const origins = new Set<string>();
-      for (const raw of s.split(",").map((e) => e.trim()).filter(Boolean)) {
+      for (const raw of s
+        .split(",")
+        .map((e) => e.trim())
+        .filter(Boolean)) {
         try {
           origins.add(new URL(raw).origin);
         } catch {
           console.warn(
-            `[ENV] ALLOWED_FRONTEND_ORIGINS entry "${raw}" is not a valid ` +
-              `URL; ignoring it.`,
+            `[ENV] ALLOWED_FRONTEND_ORIGINS entry "${raw}" is not a valid ` + `URL; ignoring it.`,
           );
         }
       }
@@ -118,6 +117,62 @@ const envSchema = z.object({
   SMTP_FROM: z.string().default("noreply@clear-platform.org"),
   POSTMARK_SERVER_TOKEN: z.string().optional(),
   POSTMARK_SENDER_EMAIL: z.string().optional(),
+
+  // Alert-email batching (clear #1731). Alerts are queued by `createAlert` and
+  // flushed by a Dagster schedule, which decides per recipient whether their
+  // pending alerts go out individually or as one digest.
+  /**
+   * More than this many alerts for one recipient inside the window ⇒ send one
+   * digest instead of one email each. 10 is the agreed ceiling on how much
+   * individual mail a burst may produce for one person.
+   */
+  ALERT_EMAIL_DIGEST_THRESHOLD: z.coerce.number().int().positive().default(10),
+  /**
+   * Length of the rolling window the threshold is counted over, in minutes.
+   * Measured on when the alerts were raised, not on when they were sent.
+   */
+  ALERT_EMAIL_WINDOW_MINUTES: z.coerce.number().int().positive().default(60),
+  /**
+   * Most alerts a digest body lists before it says "+N more". Caps the email's
+   * size when a recipient is owed hundreds.
+   */
+  ALERT_EMAIL_MAX_DIGEST_ITEMS: z.coerce.number().int().positive().default(25),
+  /**
+   * Recipients one flush handles; the rest wait for the next tick. The burst
+   * ceiling — it bounds how much mail a single flush can emit even if the
+   * queue is pathologically long.
+   */
+  ALERT_EMAIL_MAX_RECIPIENTS_PER_FLUSH: z.coerce.number().int().positive().default(500),
+  /**
+   * How long a flush's claim on a queued email is honoured. A flush claims
+   * rows before sending so two overlapping flushes cannot send the same email
+   * twice; a flush that dies mid-send leaves them claimed, so a claim older
+   * than this is treated as abandoned and may be retaken. Must comfortably
+   * exceed one flush's runtime — 15 is 3x the default 5-minute cadence.
+   */
+  ALERT_EMAIL_CLAIM_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+
+  // Mail-flood alarm (clear #1744). Watches how much email ONE PERSON is
+  // receiving, from any sender, and reports it. Total send volume is
+  // deliberately not measured: a large legitimate Brief is not a problem, and
+  // what hurts is one inbox filling up.
+  /**
+   * More than this many messages to a single address inside the window raises
+   * the alarm. 10 matches the alert-email digest threshold, so a recipient who
+   * should have received a digest instead of individual mail is exactly the
+   * case this catches.
+   */
+  MAIL_FLOOD_ALARM_THRESHOLD: z.coerce.number().int().positive().default(10),
+  /** Rolling window the per-recipient count is measured over. */
+  MAIL_FLOOD_ALARM_WINDOW_MINUTES: z.coerce.number().int().positive().default(60),
+  /** A recipient already alarmed for is not alarmed again until this expires. */
+  MAIL_FLOOD_ALARM_COOLDOWN_MINUTES: z.coerce.number().int().positive().default(60),
+  /**
+   * Most alarms raised per cooldown, however many recipients cross the
+   * threshold. A burst that floods 200 people must not raise 200 alerts; the
+   * rest are counted and reported in the next alarm.
+   */
+  MAIL_FLOOD_ALARM_MAX_PER_COOLDOWN: z.coerce.number().int().positive().default(5),
 
   // SMS provider: "twilio" | "46elks"
   SMS_PROVIDER: z.string().default("twilio"),
@@ -152,9 +207,11 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().optional(),
   S3_ENDPOINT: z.string().optional(),
 
-  // Global admin seed (env overrides seed defaults)
+  // Global admin for prisma/seed.ts and scripts/create-admin.ts. No default
+  // password: create-admin requires it, and the seed falls back to a local
+  // demo password only in development.
   ADMIN_EMAIL: z.string().email().default("admin@clearinitiative.io"),
-  ADMIN_PASSWORD: z.string().min(8).default("password123"),
+  ADMIN_PASSWORD: z.string().min(8).optional(),
 
   // ─── Exponential CRM integration ─────────────────────────────────────
   // Used to push new signups into the prospects collection and to move
@@ -192,7 +249,14 @@ const envSchema = z.object({
   SIGNUP_NOTIFY_EMAILS: z
     .string()
     .default("")
-    .transform((s) => [...new Set(s.split(",").map((e) => e.trim()).filter(Boolean))]),
+    .transform((s) => [
+      ...new Set(
+        s
+          .split(",")
+          .map((e) => e.trim())
+          .filter(Boolean),
+      ),
+    ]),
 
   // Buttondown newsletter — optional; powers the subscriber count on
   // `/portal/admin`. Absent in dev → dashboard shows "not configured".
@@ -223,14 +287,23 @@ const envSchema = z.object({
    *  Rule webhook URL to include the new token. Empty value disables
    *  the endpoint (returns 503) — used in tests + local dev when the
    *  admin hasn't provisioned a token yet. Keep this ≥ 32 hex chars
-   *  when set (`openssl rand -hex 32`). */
+   *  when set (`openssl rand -hex 32`). Also the `X-Webhook-Token` header
+   *  of POST /webhooks/openobserve (OpenObserve alerts): after a rotation,
+   *  re-run clear-infra's `scripts/import_alerts.sh` too. */
   GLITCHTIP_WEBHOOK_TOKEN: z.string().default(""),
-  /** Matrix room for GlitchTip alerts. All three must be set to post;
+  /** Matrix room for GlitchTip alerts and the daily Inbox digest
+   *  (services/inbox-digest). All three must be set to post;
    *  otherwise posting is off. The room must be unencrypted and the bot
    *  joined. Room id is the internal `!id:server`, not an alias. */
   MATRIX_HOMESERVER_URL: z.string().default(""),
   MATRIX_ACCESS_TOKEN: z.string().default(""),
   MATRIX_GLITCHTIP_ROOM_ID: z.string().default(""),
+  /** Exponential Sentry integration that files each GlitchTip alert as a
+   *  bug ticket; the Matrix alert then links the ticket. Both must be set,
+   *  otherwise no ticket is filed. URL is the integration's webhook URL
+   *  (`…/api/webhooks/sentry/<webhookId>`), token is its webhook secret. */
+  EXPONENTIAL_BUG_WEBHOOK_URL: z.string().default(""),
+  EXPONENTIAL_BUG_WEBHOOK_TOKEN: z.string().default(""),
 
   // ─── CLEAR Agent ─────────────────────────────────────────────────
   /** Daily Agent budget per user, in USD. Once a user's turns since UTC
@@ -269,6 +342,19 @@ const envSchema = z.object({
     (v) => (v === "" ? undefined : v),
     z.coerce.number().int().positive().default(20),
   ),
+  /** Automatic place research (ADR-0010, ADR-0019): clear-api requests
+   *  research by itself for an open row of the Places queue with this many
+   *  Signals or more. No value: automatic research is off. */
+  PLACE_RESEARCH_AUTO_MIN_SIGNALS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().positive().optional(),
+  ),
+  /** Automatic place research Tasks created per UTC day, at most. A request
+   *  by a person does not count. */
+  PLACE_RESEARCH_AUTO_DAILY_CAP: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().positive().default(10),
+  ),
   /** The source kinds one enrichment request fans out into — one Task per
    *  kind, each drained by its own Worker. Comma-separated; each must be
    *  `event.impact_prior.<source>`. Dropping a kind here stops new Tasks of
@@ -280,15 +366,21 @@ const envSchema = z.object({
    *  dropped with a warning rather than failing boot, since an env file may
    *  still name them. */
   TASK_IMPACT_PRIOR_KINDS: z
-    .preprocess(
-      (v) => (v === "" ? undefined : v),
-      z.string().default("event.impact_prior.web"),
-    )
+    .preprocess((v) => (v === "" ? undefined : v), z.string().default("event.impact_prior.web"))
     .transform((s) => {
-      const kinds = [...new Set(s.split(",").map((k) => k.trim()).filter(Boolean))];
+      const kinds = [
+        ...new Set(
+          s
+            .split(",")
+            .map((k) => k.trim())
+            .filter(Boolean),
+        ),
+      ];
       const retired = kinds.filter(isRetiredKind);
       if (retired.length > 0) {
-        console.warn(`[env] TASK_IMPACT_PRIOR_KINDS: ignoring retired kind(s) ${retired.join(", ")}`);
+        console.warn(
+          `[env] TASK_IMPACT_PRIOR_KINDS: ignoring retired kind(s) ${retired.join(", ")}`,
+        );
       }
       return kinds.filter((k) => !isRetiredKind(k));
     })
@@ -304,6 +396,14 @@ const envSchema = z.object({
         )
         .min(1, "TASK_IMPACT_PRIOR_KINDS must name at least one kind that is not retired"),
     ),
+
+  // ─── Abuse limits (src/utils/rate-limit.ts) ──────────────────────
+  /** Multiplies every request rate limit. 2 doubles them; 0 turns rate
+   *  limiting off. For an emergency, without a code change. Empty means 1. */
+  RATE_LIMIT_SCALE: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().nonnegative().default(1),
+  ),
 });
 
 const parsed = envSchema.parse(process.env);

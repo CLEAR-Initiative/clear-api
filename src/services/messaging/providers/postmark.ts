@@ -9,6 +9,7 @@
  */
 
 import type { EmailProvider, SendEmailOptions } from "../types.js";
+import { piiRef, redactEmails } from "../../../utils/log-redact.js";
 
 const POSTMARK_API_URL = "https://api.postmarkapp.com";
 
@@ -59,7 +60,7 @@ export class PostmarkEmailProvider implements EmailProvider {
 
     if (!response.ok) {
       throw new Error(
-        `Postmark API returned ${response.status}: ${responseBody}`,
+        `Postmark API returned ${response.status}: ${redactEmails(responseBody)}`,
       );
     }
 
@@ -71,7 +72,7 @@ export class PostmarkEmailProvider implements EmailProvider {
     // Keep the verified address; optionally dress it with a display name.
     const from = options.fromName ? `${options.fromName} <${address}>` : address;
     console.log(
-      `[POSTMARK] Sending email: to=${options.to}, from=${from}, subject="${options.subject}"`,
+      `[POSTMARK] Sending email: to=${piiRef(options.to)}, from=${from}, subject="${redactEmails(options.subject)}"`,
     );
 
     const payload: Record<string, string> = {
@@ -93,15 +94,18 @@ export class PostmarkEmailProvider implements EmailProvider {
     >;
 
     if (result.ErrorCode && result.ErrorCode !== 0) {
-      const msg = (result.Message as string) ?? "Unknown Postmark error";
+      const msg = redactEmails(
+        (result.Message as string) ?? "Unknown Postmark error",
+        options.to,
+      );
       console.error(
-        `[POSTMARK] FAILED to ${options.to}: ErrorCode=${result.ErrorCode}, Message=${msg}`,
+        `[POSTMARK] FAILED to ${piiRef(options.to)}: ErrorCode=${result.ErrorCode}, Message=${msg}`,
       );
       throw new Error(`Postmark error: ${msg}`);
     }
 
     console.log(
-      `[POSTMARK] SUCCESS: Email sent to ${options.to}, MessageID=${result.MessageID}`,
+      `[POSTMARK] SUCCESS: Email sent to ${piiRef(options.to)}, MessageID=${result.MessageID}`,
     );
     return true;
   }

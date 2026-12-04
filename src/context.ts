@@ -2,7 +2,7 @@ import type { ExpressContextFunctionArgument } from "@as-integrations/express5";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { prisma } from "./lib/prisma.js";
 import type { Session, User } from "./lib/auth.js";
-import { resolveRequestAuth, type AuthMethod } from "./utils/request-auth.js";
+import { resolveRequestAuthOnce, type AuthMethod } from "./utils/request-auth.js";
 import {
   DEFAULT_LOCALE,
   isSupportedLocale,
@@ -107,9 +107,7 @@ function readCookie(rawHeader: string | string[] | undefined, name: string): str
 export async function createContext(
   args: ExpressContextFunctionArgument,
 ): Promise<Context> {
-  const { user, session, authMethod, viaAgent } = await resolveRequestAuth(
-    args.req.headers,
-  );
+  const { user, session, authMethod, viaAgent } = await resolveRequestAuthOnce(args.req);
 
   // Express normalises headers to lowercase string|string[]. Take the
   // first value if multi-valued — every reasonable client sends a

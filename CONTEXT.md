@@ -72,16 +72,36 @@ _Avoid_: webhook source (mechanism, not concept), platform source
 A Signal whose raw input is a single X (Twitter) post from a **Push Feed**. Ungraded reliability by design — never treated as verified reporting.
 _Avoid_: tweet signal (in product copy)
 
+**Source Language**:
+The language a Signal was written in. A Signal's own text always stays in its Source Language, for every reader.
+_Avoid_: original language, locale (a locale is a reader's language)
+
+**Signal Translation**:
+The English rendering of a Signal whose **Source Language** is not English. It sits beside the Signal's own text and never replaces it. It is for people; no pipeline step reads it.
+_Avoid_: translated signal, English signal
+
 **Severity**:
 A 1-5 magnitude on a Signal or Event. **Nullable** — `null` means *unknown* (the source supplied none), which is NOT the scale floor and must never be defaulted to one (no `?? 1`). Treatment of a null severity: severity range filters **include** it (unknown isn't "below the floor"); alert matching treats it as `ALL_SEVERITIES_FLOOR` **for matching only** — reaching subscribers who asked for every severity, not those who raised their minimum (`src/utils/alert-severity.ts`); it sorts **last**. See clear-pipeline ADR-0010 `docs/adr/0010-unknown-values-stay-null.md` (unknown values stay null).
 _Avoid_: defaulting null to 1 or 3, treating unknown as low
+
+**Relevance**:
+A 0-1 score on a Signal: how likely it reports a real humanitarian event, as the pipeline's classifier (Jev, `1 - P("none")`) scored it when the drain processed the Signal. Signals below the pipeline's grouping threshold (`RELEVANCE_THRESHOLD`, 0.2 as deployed on dev and prod; 0.3 is the code default when it is unset) are not grouped into Events, so never alerted; they keep their relevance all the same. **Nullable** — `null` means *not classified* (Signals processed before it was recorded, or never processed), never 0. Written only by `markSignalsProcessed(items:)`, under the same revision check as the mark. Every Data Source goes through the same Jev step, so a source with its own classifier (INSO) still stores Jev's value, the one that decided grouping. Answers « does this Signal help a response decision? » per Signal and, rolled up, per Data Source.
+_Avoid_: confidence (Jev's per-type score), priority, usefulness (a later score built on it)
 
 **Time to detection** (TTD):
 How soon after an Event's real-world onset CLEAR received its first **ingested Signal** for it, in whole UTC days (same day = 0, next day = 1). Counted only when the Event has an onset, its first ingested Signal has a time of day, and that Signal is on or after the onset day; every other Event in range is excluded as `NO_INGESTED_SIGNAL`, `NO_ONSET`, `DATE_ONLY_FIRST_SIGNAL` or `BEFORE_ONSET`. An ingested Signal is one a pipeline brought in: not an accepted web case (`submittedById`), not filed by hand (`rawData.manual`), not retracted, not dummy. Served as counts by the admin-only `detectionMetrics` query; clear-mvp's `/metrics` page only formats it. See ADR-0011.
 _Avoid_: latency, lag, response time; computing it anywhere but clear-api
 
+**Primary location**:
+The one location a Signal is placed at: its general location (`location_id`), or for displacement its origin, else its destination. Grouping, location precision and Location challenges read it.
+_Avoid_: main pin, first site
+
+**Other site**:
+A place a Signal's text names besides its **Primary location**, stored in `signal_sites` (kind `NAMED_SITE`) by the pipeline with `setSignalOtherSites`, read as `Signal.otherSites`. A map shows a marker for each. No service that groups or measures reads it. See ADR-0025 (`docs/adr/0025-other-sites-of-a-signal.md`).
+_Avoid_: secondary location, extra location, impact site (the role of a site is a later decision, #1657)
+
 **Location precision**:
-How finely CLEAR placed the **ingested Signals** it located in a period: each counts once under the level of its location (none, country, state, district, or point: a level-4 landmark or coordinate point), per source and ISO week of the instant it was located. The level and the instant come from the Signal's **Live Outcome**, not from the live Signal, so a replay does not change the history. **District or finer** (district + point) is the headline share, because grouping keys on district. The location is the Signal's general location, or for displacement its origin, else its destination; a person's correction writes no Outcome, so a corrected Signal is read at the location the pipeline gave it. Location challenges filed in the period are reported by status as a correctness proxy. Served as counts by the admin-only `locationPrecisionMetrics` query; clear-mvp's `/metrics` page only formats it. See ADR-0012 and ADR-0020.
+How finely CLEAR placed the **ingested Signals** it located in a period: each counts once under the level of its location (none, country, state, district, or point: a level-4 landmark or coordinate point), per source and ISO week of the instant it was located. The level and the instant come from the Signal's **Live Outcome**, not from the live Signal, so a replay does not change the history. **District or finer** (district + point) is the headline share, because grouping keys on district. The location is the Signal's general location, or for displacement its origin, else its destination; a person's correction writes no Outcome, so a corrected Signal is read at the location the pipeline gave it. Location challenges filed in the period are reported by status, and by origin (a person, or the pipeline), as a correctness proxy. Served as counts by the admin-only `locationPrecisionMetrics` query; clear-mvp's `/metrics` page only formats it. See ADR-0012 and ADR-0020.
 
 **Location Outcome**:
 One row that records where one pipeline run placed one Signal: the instant, the location (or none), its level, the run kind and the pipeline version. The **Outcome log** (`signal_location_outcomes`) is append-only. `createSignal` writes the Outcome a Signal arrives with; `markSignalsProcessed` writes the Outcome of each run that finishes it. A **Live run** processes a Signal for the first time; a **Replay run** re-processes a Signal that a run already finished. The **Live Outcome** of a Signal is the last Outcome a Live run wrote for it. The **replay series** of a Replay run counts each Signal the run re-processed at the run's result, in the bucket of its Live Outcome, so it can be drawn beside the history series (`metricSeries` with `replayRunId`; `locationReplayRuns` lists the runs). See ADR-0020.
@@ -133,8 +153,20 @@ A place name, as written in a Signal, that geocoding could not place inside the 
 _Avoid_: failed geocode, unknown location (the Signal still has a location: its state or country)
 
 **Place alias**:
-A spelling that CLEAR maps to a CLEAR `locations` row: a district, a state or a level-4 landmark. CLEAR owns it, in `place_aliases`, with no foreign key to the GeoNames tables, so a GeoNames re-import never touches it. Its source is `review` (a decider resolved an unresolved place name), `seed` (a loaded list) or `manual`. `resolveGazetteerLocation` checks aliases before GeoNames and answers with `source: ALIAS` and the `locationId`. Resolving a queue row (`resolveUnresolvedPlaceName`) writes the alias, a second alias for the row's Arabic spelling, and moves the waiting Signals: those whose current location holds the alias location and that no person corrected. See ADR-0019.
+A spelling that CLEAR maps to a CLEAR `locations` row: a district, a state or a level-4 landmark. CLEAR owns it, in `place_aliases`, with no foreign key to the GeoNames tables, so a GeoNames re-import never touches it. Its source is `review` (a decider resolved an unresolved place name), `seed` (a loaded list) or `manual`. Two lists are seeded for Sudan: the Arabic names of states and districts (#1417), and the towns of districts whose town GeoNames lacks or spells differently (#1709, `scripts/seed-sudan-district-town-aliases.ts`): each town is a level-4 location with `point_type = 'seed'` and its spellings are aliases scoped to its state. `resolveGazetteerLocation` checks aliases before GeoNames and answers with `source: ALIAS` and the `locationId`. Resolving a queue row (`resolveUnresolvedPlaceName`) writes the alias, a second alias for the row's Arabic spelling, and moves the waiting Signals: those whose current location holds the alias location and that no person corrected. See ADR-0019.
 _Avoid_: synonym (in code and API names), GeoNames alternate name (that is GeoNames' own data)
+
+**Place research**:
+The work of one **Task** of kind `place_name.locate.web`: find where an **unresolved place name** is. A decider requests it for one row of the queue (`requestPlaceNameResearch`). A **Worker** researches the name and completes the Task with a **place proposal**. One row has at most one open Task. The Worker never resolves a name. See ADR-0010 and ADR-0019.
+_Avoid_: geocoding (that is the pipeline's step), enrichment (that is for an Event)
+
+**Automatic place research**:
+**Place research** that clear-api requests with no person asking, for an open row of the queue with `PLACE_RESEARCH_AUTO_MIN_SIGNALS` Signals or more (no value: off). The Task has the origin `rule` and no requester. At most `PLACE_RESEARCH_AUTO_DAILY_CAP` such Tasks are created per UTC day; rows over the cap wait, the row with the most Signals first. The rule asks once per row. It runs at the start of `claimTasks` for the kind: there is no scheduler. A row that a decider closes (`resolved`, `not_a_place`) cancels its open Task.
+_Avoid_: auto-resolve (a person always decides), scheduled research
+
+**Place proposal**:
+The typed result of one **place research** Task: a row in `place_name_proposals`. Its outcome is `found`, `not_found` or `not_a_place`. A `found` proposal has a point inside the row's country, the name found, a confidence, a reason and one or more sources (URL and quote). The newest proposal of a row is the one deciders read (`UnresolvedPlaceName.research`). A decider uses it through `resolveUnresolvedPlaceName` with a `POINT` answer and the `proposalId`; the proposal then records the decider and the time.
+_Avoid_: suggestion (a gazetteer suggestion is computed on each call and is never stored), CaseProposal (that is a past incident for an Event)
 
 **Alias scope**:
 The area where a place alias applies: one state by default, or the whole country (a null scope, used for facilities). The same spelling can have one alias per scope. A team admin adds, changes and deletes the aliases scoped inside their team's area; a country-wide alias needs a platform admin. Every decider reads the whole list (`placeAliases`).
@@ -169,7 +201,8 @@ _Avoid_: figure (in code), population number, casualty count, datapoint (that is
 
 **Task**:
 One unit of work of a named kind, about one subject such as an Event, waiting for or held by a
-**Worker**. **Event enrichment** is the first kind of work.
+**Worker**. **Event enrichment** is the first kind of work; **place research** is the second,
+and its subject is a row of the unresolved place-name queue.
 _Avoid_: job, ticket, queue item, request (that is the act of asking)
 
 **Worker**:
@@ -243,11 +276,25 @@ each carries its own unsubscribe link.
 _Avoid_: subscribers (those are alert subscriptions), mailing list
 
 **Alert Digest**:
-The automatic `notifyAlertDigest` email of Alert titles to users with daily, weekly or monthly
-alert subscriptions. Nothing calls it today, so it has never gone out. Distinct from a **Brief**,
-which a person composes. An Alert goes in a user's digest when one of their active subscriptions
-at that frequency matches its Event's type, its location or an ancestor of it, and its severity
-floor (`matchDigestRecipients`, `src/services/alert-digest.ts`).
+One email listing several Alerts, instead of one email per Alert. Distinct from a **Brief**, which
+a person composes.
+
+Two paths produce one. The `immediately` path is live: `createAlert` writes an **Alert email
+queue** row per matching subscriber rather than sending, and `flushAlertEmails` sends — rolling a
+recipient's pending Alerts into a single digest when more than
+`ALERT_EMAIL_DIGEST_THRESHOLD` were raised for them inside `ALERT_EMAIL_WINDOW_MINUTES`,
+and sending one email each below that (clear #1731). The `notifyAlertDigest` path, for users with
+daily, weekly or monthly subscriptions, still has no caller and has never gone out; an Alert
+belongs in such a digest when one of their active subscriptions at that frequency matches its
+Event's type, its location or an ancestor of it, and its severity floor (`matchDigestRecipients`,
+`src/services/alert-digest.ts`).
+
+**Alert email queue**:
+The durable record that a recipient is owed an email about an Alert (`alert_email_queue`), the
+only thing standing between an ingestion burst and a subscriber's inbox. A row is pending until
+the message covering it is accepted, which is what makes a flush idempotent. Deliberately not
+`userAlerts`: that is the in-app inbox entry, written for every matched user including those with
+email off, so it describes a larger audience than email does.
 
 **Digest preview**:
 What the daily **Alert Digest** would send for a **Brief**'s area and **Brief window**: each
@@ -256,6 +303,26 @@ published Alert it would include and how many subscribers it would reach
 Shown beside a Brief so a person can compare what they picked with what the automatic digest
 would have picked.
 _Avoid_: digest (on its own, that is the **Alert Digest** itself)
+
+### Decisions
+
+**DecisionRecord**:
+One row in `decision_records`: one human judgement on a Signal or case, with who decided, when,
+why (where required), the subject and a payload of old and new values. Written by
+`recordDecision` in the same transaction as the change: no record, no change. Append-only; a later
+decision supersedes an earlier one. Never written for a pipeline write. Not the **Activity log**:
+that is best-effort analytics; a DecisionRecord is the record the pipeline must honour (ADR-0024).
+_Avoid_: audit log, activity (for a decision)
+
+**Decided field**:
+A Signal field a person set — `severity` (stamp `severityCorrectedAt`) or the location (stamp
+`locationCorrectedAt`). A pipeline write over it is refused: clear-api keeps the person's value and
+returns it with the stamp. The call does not fail.
+_Avoid_: locked field, manual override
+
+**Pipeline caller**:
+A request `isPipelineCaller(context)` treats as the pipeline. In V1, a request authenticated by an
+API key. A session is a person; a CLEAR Agent request carries the user's session, so it is the user's.
 
 ### Product analytics
 
