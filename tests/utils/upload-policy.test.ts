@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from "vitest";
 import {
+  storedGroundContentType,
   SOURCE_UPLOAD_CONTENT_TYPES,
   isAllowedContentType,
   normaliseMimeType,
@@ -57,4 +58,18 @@ describe("safeExtension", () => {
     ["x.<script>", ""],
     ["x.averyveryverylongext", ""],
   ])("%s → %j", (name, ext) => expect(safeExtension(name)).toBe(ext));
+});
+
+describe("storedGroundContentType", () => {
+  it("keeps an allowed type, normalised", () => {
+    expect(storedGroundContentType("image/JPEG")).toBe("image/jpeg");
+    expect(storedGroundContentType("audio/ogg; codecs=opus")).toBe("audio/ogg");
+    expect(storedGroundContentType("video/mp4")).toBe("video/mp4");
+  });
+
+  it("stores anything else as application/octet-stream", () => {
+    for (const t of ["text/html", "image/svg+xml", "application/xhtml+xml", "application/javascript", "", null, undefined]) {
+      expect(storedGroundContentType(t)).toBe("application/octet-stream");
+    }
+  });
 });
