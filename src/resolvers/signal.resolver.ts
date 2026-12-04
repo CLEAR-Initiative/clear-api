@@ -1,15 +1,29 @@
 import { GraphQLError } from "graphql";
 import type { Context } from "../context.js";
 import type { InputJsonValue } from "../generated/prisma/internal/prismaNamespace.js";
-import { isPlatformAdmin, requireContentReader, requireRole, requireTeamContentWriter, requireAdminOrTeamAnalystForLocations } from "../utils/auth-guard.js";
+import { isPlatformAdmin, requireContentReader, requireRole, requireTeamContentWriter, requireAdminOrTeamAnalystForLocations, PIPELINE_ROLE, isPipelineRole } from "../utils/auth-guard.js";
 import { logActivity } from "../utils/activity-log.js";
+import { isAllowedContentType, normaliseMimeType } from "../utils/upload-policy.js";
 import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { createPointLocation, getLocationIdsWithDescendants } from "../utils/geo-resolve.js";
 import { buildLocationFilterForTeam } from "../utils/location-scope.js";
 import { assertSignalReadable, canReadSignal, withSignalScope } from "../utils/signal-access.js";
 import { OPEN_CHALLENGE_STATUS } from "./signalLocationChallenge.resolver.js";
 import { uploadFileToS3 } from "../services/s3.js";
+import { logRefusedWrite, writeSignalLocation, writeSignalSeverity } from "../services/signal-decided-fields.js";
+import { recordDecisionIfPerson } from "../services/decision-records.js";
+import { isPipelineCaller } from "../utils/pipeline-caller.js";
 import { arrivalOutcome, writeProcessedOutcomes, writeRelocatedOutcome, type RunKind } from "../services/signal-location-outcomes.js";
+
+/** One other site to store on a Signal (`setSignalOtherSites`, ADR-0025). */
+type SignalSiteInput = { locationId: string; name?: string | null; kind?: "NAMED_SITE" | null };
+/** A `signal_sites` row with its location loaded. */
+type SiteRow = { locationId: string; location: unknown; name: string | null; kind: string };
+type SignalLocationIds = { locationId?: string | null; originId?: string | null; destinationId?: string | null };
+/** The locations a Signal shows on its own: general, origin, destination. */
+function signalLocationIds(signal: SignalLocationIds): Set<string> {
+  return new Set([signal.locationId, signal.originId, signal.destinationId].filter((x): x is string => Boolean(x)));
+}
 
 /** The only `data_sources` names `createManualSignal` accepts. Exported so the
  *  migration that creates those rows can be checked against this list rather
@@ -26,17 +40,27 @@ const PIPELINE_SIGNAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]
 const isManualPayload = (rawData: unknown): boolean =>
   (rawData as { manual?: unknown } | null)?.manual === true;
 
-/** Refuses a supplied id unless a platform admin sends it as a lowercase
- *  UUIDv5 on a non-manual payload with an externalId, so callers can't inject
- *  arbitrary ids. */
+/** Refuses a supplied id unless the pipeline or a platform admin sends it as a
+ *  lowercase UUIDv5 on a non-manual payload with an externalId, so callers
+ *  can't inject arbitrary ids. */
 function assertSuppliedSignalId(input: CreateSignalInput, context: Context): void {
   if (input.id == null) return;
-  // Only the pipeline mints Signal ids, and it authenticates as a platform
-  // admin. A team analyst could otherwise take the v5 id of a future pipeline
-  // record under another externalId, and that record's push would then fail
-  // with CONFLICT for good (ADR-0023).
-  if (!isPlatformAdmin(context.user)) {
-    throw new GraphQLError("Only a platform admin (the pipeline) can supply a Signal id", {
+  // The pipeline mints Signal ids, so PIPELINE_ROLE is named here alongside
+  // the global admin. It used to gate on `isPlatformAdmin` alone — four lines
+  // after the caller had already been admitted by `isPipelineRole` above —
+  // which refused every push from an environment whose key is provisioned as
+  // `pipeline` rather than `admin` (#430, clear #1846).
+  //
+  // Named here rather than folded into `isPlatformAdmin`: that predicate is
+  // the org/team scope bypass at ~49 sites, a third of which guard a person's
+  // decision or another user's PII and must keep excluding service roles.
+  // Widening it is a deliberate auth change, tracked separately.
+  //
+  // A team analyst could otherwise take the v5 id of a future pipeline record
+  // under another externalId, and that record's push would then fail with
+  // CONFLICT for good (ADR-0023).
+  if (!isPipelineRole(context.user) && !isPlatformAdmin(context.user)) {
+    throw new GraphQLError("Only the pipeline or a platform admin can supply a Signal id", {
       extensions: { code: "FORBIDDEN" },
     });
   }
@@ -253,6 +277,55 @@ function signalKeyWhere(input: UpdateSignalContentInput) {
   );
 }
 
+/** ACLED's `geo_precision` (1 exact place, 2 town/area centroid, 3 district
+ * or region centroid) from a stored ACLED payload; null for any other source
+ * or value. Only this one number leaves `rawData`, never the payload. */
+export function acledGeoPrecision(externalId: string | null | undefined, rawData: unknown): number | null {
+  if (!externalId?.startsWith("acled:")) return null;
+  // ACLED sends a number or a numeric string. Anything else (true, [1]) is
+  // unknown, not "exact": Number() would turn those into 1.
+  const raw = (rawData as { geo_precision?: unknown } | null)?.geo_precision;
+  const value = typeof raw === "number" ? raw : typeof raw === "string" && /^[123]$/.test(raw.trim()) ? Number(raw) : NaN;
+  return value === 1 || value === 2 || value === 3 ? value : null;
+}
+
+const COORDINATE = /^-?\d{1,3}(\.\d+)?$/;
+
+/** ACLED's own `latitude` or `longitude` from a stored ACLED payload, in
+ * decimal degrees; null for any other source, a missing value or one out of
+ * range. Only this number leaves `rawData`. */
+export function acledCoordinate(
+  externalId: string | null | undefined,
+  rawData: unknown,
+  axis: "latitude" | "longitude",
+): number | null {
+  if (!externalId?.startsWith("acled:")) return null;
+  const raw = (rawData as Record<string, unknown> | null)?.[axis];
+  const value =
+    typeof raw === "number" ? raw : typeof raw === "string" && COORDINATE.test(raw.trim()) ? Number(raw) : NaN;
+  const limit = axis === "latitude" ? 90 : 180;
+  return Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+}
+
+type AcledParent = { id: string; externalId?: string | null; rawData?: unknown };
+
+/** The two columns the ACLED source fields read, or null when the parent is
+ * known not to be ACLED. A findMany without `select` already carries both; a
+ * narrower parent reads only these two. */
+async function acledPayload(
+  parent: AcledParent,
+  prisma: Context["prisma"],
+): Promise<{ externalId: string | null; rawData: unknown } | null> {
+  if (parent.externalId !== undefined && !parent.externalId?.startsWith("acled:")) return null;
+  if (parent.rawData !== undefined && parent.externalId !== undefined) {
+    return { externalId: parent.externalId, rawData: parent.rawData };
+  }
+  return prisma.signals.findUnique({
+    where: { id: parent.id },
+    select: { externalId: true, rawData: true },
+  });
+}
+
 export const signalResolvers = {
   Query: {
     signals: async (_parent: unknown, args: { teamId?: string; includeDummy?: boolean }, context: Context) => {
@@ -417,7 +490,8 @@ export const signalResolvers = {
       // team analyst whose location scope covers the signal's input locations.
       // (lat/lng-only signals carry no input location id — those remain
       // admin/pipeline-only via the empty-scope path.)
-      await requireAdminOrTeamAnalystForLocations(context, [
+      // clear-pipeline's service role writes this too (#430).
+      if (!isPipelineRole(context.user)) await requireAdminOrTeamAnalystForLocations(context, [
         input.originId,
         input.destinationId,
         input.locationId,
@@ -543,7 +617,7 @@ export const signalResolvers = {
       _parent: unknown,
       args: {
         ids?: string[] | null;
-        items?: { id: string; revision: number }[] | null;
+        items?: { id: string; revision: number; relevance?: number | null }[] | null;
         status?: SignalStatusValue | null;
         runKind?: RunKind | null;
         pipelineVersion?: string | null;
@@ -589,11 +663,30 @@ export const signalResolvers = {
       // Compare-and-set: a row whose revision moved since the drain fetched
       // it is skipped and picked up by the next run.
       if (args.items!.length === 0) return 0;
+      // Relevance (#1612) is checked before any write: one bad value refuses
+      // the whole call rather than marking the batch without it.
+      const badRelevance = args.items!.find(
+        (item) =>
+          item.relevance != null &&
+          !(Number.isFinite(item.relevance) && item.relevance >= 0 && item.relevance <= 1),
+      );
+      if (badRelevance) {
+        throw new GraphQLError(
+          `relevance must be between 0 and 1 (signal ${badRelevance.id})`,
+          { extensions: { code: "BAD_USER_INPUT" } },
+        );
+      }
       const results = await context.prisma.$transaction([
         ...args.items!.map((item) =>
           context.prisma.signals.updateMany({
             where: { id: item.id, revision: item.revision },
-            data: { status, processedAt },
+            // Absent or null keeps the stored relevance: a mark without a
+            // classification (a drop, a recompute) never erases one.
+            data: {
+              status,
+              processedAt,
+              ...(item.relevance != null ? { relevance: item.relevance } : {}),
+            },
           }),
         ),
         writeProcessedOutcomes(context.prisma, args.items!.map((item) => item.id), status, processedAt, run),
@@ -671,34 +764,59 @@ export const signalResolvers = {
       const media: string[] = [...(input.mediaUrls ?? [])];
       if (input.media && input.media.length > 0) {
         const files = await Promise.all(input.media);
+        // Same allowlist as /api/upload: the type is stored on the S3 object
+        // and served back on every presigned GET.
+        const refused = files.find((file) => !isAllowedContentType(file.mimetype));
+        if (refused) {
+          throw new GraphQLError(
+            `File type not allowed: ${normaliseMimeType(refused.mimetype) || "unknown"}`,
+            { extensions: { code: "BAD_USER_INPUT" } },
+          );
+        }
         for (const file of files) {
           const url = await uploadFileToS3(file.createReadStream(), file.filename, file.mimetype);
           media.push(url);
         }
       }
 
-      // Create the signal
-      const signal = await context.prisma.signals.create({
-        data: {
-          sourceId: input.sourceId,
-          rawData: {
-            manual: true,
-            createdBy: user.id,
+      // Create the signal, and the person's decision to file it (ADR-0024),
+      // in one transaction.
+      const signal = await context.prisma.$transaction(async (tx) => {
+        const created = await tx.signals.create({
+          data: {
+            sourceId: input.sourceId,
+            rawData: {
+              manual: true,
+              createdBy: user.id,
+              title: input.title,
+              description: input.description,
+              ...(input.metadata && { metadata: input.metadata }),
+            } as InputJsonValue,
+            publishedAt: new Date(),
+            collectedAt: new Date(),
+            url: input.url,
             title: input.title,
             description: input.description,
-            ...(input.metadata && { metadata: input.metadata }),
-          } as InputJsonValue,
-          publishedAt: new Date(),
-          collectedAt: new Date(),
-          url: input.url,
-          title: input.title,
-          description: input.description,
-          severity: input.severity,
-          media,
-          originId: input.originId,
-          destinationId: input.destinationId,
-          locationId,
-        },
+            severity: input.severity,
+            media,
+            originId: input.originId,
+            destinationId: input.destinationId,
+            locationId,
+          },
+        });
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "SIGNAL_CREATED",
+          subjectType: "signal",
+          subjectId: created.id,
+          payload: {
+            sourceId: input.sourceId,
+            severity: input.severity ?? null,
+            locationId: locationId ?? null,
+            originId: input.originId ?? null,
+            destinationId: input.destinationId ?? null,
+          },
+        });
+        return created;
       });
 
       // No enqueue: the signal is created with status NEW, and the
@@ -736,16 +854,26 @@ export const signalResolvers = {
 
       // Elevated gate, scoped to the signal's locations: admin passes, else
       // the caller must be a team analyst whose scope covers the signal.
-      await requireAdminOrTeamAnalystForLocations(context, [
+      // clear-pipeline's service role writes this too (#430).
+      if (!isPipelineRole(context.user)) await requireAdminOrTeamAnalystForLocations(context, [
         existing.originId,
         existing.destinationId,
         existing.locationId,
       ]);
 
-      return context.prisma.signals.update({
-        where: { id: args.id },
-        data: { severity: args.severity },
-      });
+      // A person's severity is a decision (ADR-0024): recorded with the
+      // change, and kept against later pipeline writes. A pipeline write over
+      // it is refused without failing; the returned Signal carries the kept
+      // severity and a non-null severityCorrectedAt.
+      await context.prisma.$transaction((tx) =>
+        writeSignalSeverity(tx, {
+          signalId: args.id,
+          severity: args.severity,
+          caller: isPipelineCaller(context) ? { kind: "pipeline" } : { kind: "person", context },
+          via: "updateSignalSeverity",
+        }),
+      );
+      return context.prisma.signals.findUniqueOrThrow({ where: { id: args.id } });
     },
 
     setSignalGlideCode: async (
@@ -781,7 +909,7 @@ export const signalResolvers = {
     ) => {
       // Admin/pipeline only — invoked by the manual-signal processing task
       // after running the geoparser on the freshly created signal.
-      requireRole(context, ["admin"]);
+      requireRole(context, ["admin", PIPELINE_ROLE]);
 
       const existing = await context.prisma.signals.findUnique({
         where: { id: args.id },
@@ -837,22 +965,86 @@ export const signalResolvers = {
         });
       }
 
-      const update = context.prisma.signals.update({
-        where: { id: args.id },
-        data: { locationId: args.locationId },
-      });
+      // A person's corrected location is kept (ADR-0024): the write is
+      // refused without failing, the returned Signal carries the kept
+      // location and locationCorrectedAt, and a REPLAY writes no Outcome.
+      //
       // The drain marks the Signal after this call, and the mark writes the
       // Outcome (ADR-0020). A replay job that moves Signals without the drain
       // says so, and its Outcome is written here with the move.
-      if (args.runKind !== "REPLAY") return update;
-      const [moved] = await context.prisma.$transaction([
-        update,
-        writeRelocatedOutcome(context.prisma, args.id, args.locationId, new Date(), {
+      await context.prisma.$transaction(async (tx) => {
+        const result = await writeSignalLocation(tx, {
+          signalId: args.id,
+          locationId: args.locationId,
+          caller: { kind: "pipeline" },
+          via: "updateSignalLocation",
+        });
+        if (result.refused || args.runKind !== "REPLAY") return;
+        await writeRelocatedOutcome(tx, args.id, args.locationId, new Date(), {
           pipelineVersion: args.pipelineVersion,
           runId: args.runId,
-        }),
-      ]);
-      return moved;
+        });
+      });
+      return context.prisma.signals.findUniqueOrThrow({ where: { id: args.id } });
+    },
+
+    setSignalOtherSites: async (
+      _parent: unknown,
+      args: { signalId: string; sites: SignalSiteInput[] },
+      context: Context,
+    ) => {
+      // Admin/pipeline only (ADR-0025): the drain stores the other places a
+      // Signal's text names. The primary location, origin and destination
+      // are not touched, and grouping never reads these rows.
+      requireRole(context, ["admin", PIPELINE_ROLE]);
+
+      const existing = await context.prisma.signals.findUnique({
+        where: { id: args.signalId },
+        select: { id: true, locationId: true, originId: true, destinationId: true },
+      });
+      if (!existing) {
+        throw new GraphQLError("Signal not found", {
+          extensions: { code: "NOT_FOUND" },
+        });
+      }
+
+      // One row for one location (the first name wins). Never a location the
+      // Signal already shows (general, origin, destination): the map draws
+      // those already.
+      const firstName = new Map<string, SignalSiteInput>();
+      for (const site of args.sites) if (!firstName.has(site.locationId)) firstName.set(site.locationId, site);
+      const locationIds = [...firstName.keys()];
+      const found = await context.prisma.locations.findMany({
+        where: { id: { in: locationIds } },
+        select: { id: true },
+      });
+      const missing = locationIds.filter((id) => !found.some((loc) => loc.id === id));
+      if (missing.length > 0) {
+        throw new GraphQLError(`Location not found: ${missing.join(", ")}`, {
+          extensions: { code: "NOT_FOUND" },
+        });
+      }
+
+      // The call replaces the whole set: a replay of the same call leaves the
+      // same set, and a later run with fewer names drops the stale ones.
+      const shown = signalLocationIds(existing);
+      const rows = locationIds
+        .filter((id) => !shown.has(id))
+        .map((id) => firstName.get(id)!)
+        .map((site) => ({
+          signalId: args.signalId,
+          locationId: site.locationId,
+          name: site.name ?? null,
+          kind: site.kind ?? ("NAMED_SITE" as const),
+        }));
+      // Lock the Signal row first: two overlapping calls would otherwise both
+      // delete an empty set and both insert, leaving the union of the two.
+      await context.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "signals" WHERE "id" = ${args.signalId} FOR UPDATE`;
+        await tx.signalSites.deleteMany({ where: { signalId: args.signalId } });
+        await tx.signalSites.createMany({ data: rows });
+      });
+      return context.prisma.signals.findUniqueOrThrow({ where: { id: args.signalId } });
     },
 
     updateSignalContent: async (
@@ -892,6 +1084,10 @@ export const signalResolvers = {
         // A person corrected this signal's location (a decided Location
         // challenge), so the source's location and countries no longer apply.
         const corrected = existing.locationCorrectedAt != null;
+        // A person set this signal's severity (ADR-0024): a source revision
+        // keeps it. The call does not fail; the returned Signal carries the
+        // kept severity and severityCorrectedAt.
+        const severityDecided = existing.severityCorrectedAt != null;
         const data: Record<string, unknown> = {};
         if (contentChanged) {
           if (!corrected && !locationResolved) {
@@ -908,7 +1104,7 @@ export const signalResolvers = {
             url: input.url,
             title: input.title,
             description: input.description,
-            severity: input.severity,
+            ...(severityDecided ? {} : { severity: input.severity }),
             casualties: input.casualties,
             // Preserve explicit null (clear) vs absent (leave) for each field.
             startDate: dateOrKeep(input.startDate),
@@ -965,11 +1161,18 @@ export const signalResolvers = {
         // update, a retraction-only or key-only one too.
         const countryIds = corrected ? undefined : input.countryIds;
         const writesLocation = !corrected && (contentChanged || countryIds != null);
+        // Likewise a severity decided after the read fails the compare-and-set,
+        // and the retry keeps it.
+        const writesSeverity = contentChanged && !severityDecided && input.severity !== undefined;
+        if (contentChanged && severityDecided && input.severity !== undefined && input.severity !== existing.severity) {
+          logRefusedWrite("severity", existing.id, "updateSignalContent");
+        }
         const casWhere = {
           id: existing.id,
           revision: existing.revision,
           status: existing.status,
           ...(writesLocation ? { locationCorrectedAt: null } : {}),
+          ...(writesSeverity ? { severityCorrectedAt: null } : {}),
         };
         const result =
           countryIds != null
@@ -1017,7 +1220,16 @@ export const signalResolvers = {
         });
       }
 
-      await context.prisma.signals.delete({ where: { id: args.id } });
+      await context.prisma.$transaction(async (tx) => {
+        await tx.signals.delete({ where: { id: args.id } });
+        // The record outlives the Signal: the only trace of who removed it.
+        await recordDecisionIfPerson(tx, context, {
+          decisionType: "SIGNAL_DELETED",
+          subjectType: "signal",
+          subjectId: args.id,
+          payload: { sourceId: existing.sourceId, externalId: existing.externalId, title: existing.title },
+        });
+      });
       return true;
     },
   },
@@ -1068,6 +1280,38 @@ export const signalResolvers = {
       if (parent.generalLocation !== undefined) return parent.generalLocation;
       if (!parent.locationId) return null;
       return prisma.locations.findUnique({ where: { id: parent.locationId } });
+    },
+    otherSites: async (
+      parent: SignalLocationIds & { id: string; otherSites?: SiteRow[] },
+      _args: unknown,
+      { prisma }: Context,
+    ) => {
+      // Fast path when preloaded via a deep include of `otherSites.location`.
+      const rows =
+        parent.otherSites ??
+        (await prisma.signalSites.findMany({
+          where: { signalId: parent.id },
+          include: { location: true },
+          orderBy: [{ createdAt: "asc" }, { locationId: "asc" }],
+        }));
+      // A site that has since become a location the Signal shows (it was
+      // moved onto it) is not an other site any more.
+      const shown = signalLocationIds(parent);
+      return rows
+        .filter((row) => !shown.has(row.locationId))
+        .map((row) => ({ location: row.location, name: row.name, kind: row.kind }));
+    },
+    sourcePrecision: async (parent: AcledParent, _args: unknown, { prisma }: Context) => {
+      const row = await acledPayload(parent, prisma);
+      return row ? acledGeoPrecision(row.externalId, row.rawData) : null;
+    },
+    sourceLatitude: async (parent: AcledParent, _args: unknown, { prisma }: Context) => {
+      const row = await acledPayload(parent, prisma);
+      return row ? acledCoordinate(row.externalId, row.rawData, "latitude") : null;
+    },
+    sourceLongitude: async (parent: AcledParent, _args: unknown, { prisma }: Context) => {
+      const row = await acledPayload(parent, prisma);
+      return row ? acledCoordinate(row.externalId, row.rawData, "longitude") : null;
     },
     countries: (
       parent: { id: string; countries?: unknown },

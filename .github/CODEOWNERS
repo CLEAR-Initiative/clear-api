@@ -1,0 +1,37 @@
+# Code owners for the protected paths (T3) in the CLEAR Engineering Release Standards, §2 and §2A.
+# A PR that touches a path below needs an approval from one of its owners on the PR's latest commit.
+# bot-greptile-automerge.yml enforces this: it does not merge a PR until an owner has approved.
+# A path not listed here has no owner and follows the normal tier rules.
+# The last matching line wins. Owners agreed by James on 2026-11-30.
+
+# Data model: Prisma schema, migrations and the GraphQL contract
+/prisma/schema.prisma              @Prajjawalk @positonic
+/prisma/migrations/                @Prajjawalk @positonic
+/src/schema/                       @Prajjawalk @positonic
+
+# Auth and permissions
+/src/lib/auth.ts                   @positonic
+/src/utils/auth-guard.ts           @positonic
+/src/utils/request-auth.ts         @positonic
+/src/utils/api-key.ts              @positonic
+/src/utils/location-scope.ts       @positonic
+/src/utils/signal-access.ts        @positonic
+/src/resolvers/auth.resolver.ts    @positonic
+/src/resolvers/apiKey.resolver.ts  @positonic
+/src/portal/roles.ts               @positonic
+/src/services/update-user-role.ts  @positonic
+
+# Deployment config and the review system (workflows, reviewer config, this file)
+/Dockerfile                        @positonic @Prajjawalk
+/docker-compose.yml                @positonic @Prajjawalk
+/.github/                          @positonic @Prajjawalk
+
+# Agent instructions
+/AGENTS.md                         @positonic
+/CLAUDE.md                         @positonic
+/.claude/                          @positonic
+/.agents/                          @positonic
+
+# ESLint bulk suppressions: the count may only go down. Re-running
+# `eslint --suppress-rule` could raise it, so an owner must approve.
+/eslint-suppressions.json          @positonic @Prajjawalk

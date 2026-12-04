@@ -6,6 +6,7 @@ import {
   isPlatformAdmin,
   requireContentReader,
   requireNonWorkerContentReader,
+  requireRole,
 } from "../utils/auth-guard.js";
 import { buildLocationFilterForTeam, getTeamScopeLocationIds } from "../utils/location-scope.js";
 import {
@@ -14,6 +15,7 @@ import {
   resolveContainingAdminArea,
 } from "../utils/geo-resolve.js";
 import { logActivity } from "../utils/activity-log.js";
+import { recordDecision, supersededDecisionId } from "../services/decision-records.js";
 
 // ─── Signal Location challenges (Exponential #836) ───────────────────────────
 // An analyst challenges a Signal's location for their team, optionally with a
@@ -48,6 +50,14 @@ interface SubmitInput {
   proposedLng?: number | null;
   proposedLat?: number | null;
   proposedName?: string | null;
+}
+
+interface PipelineFileInput {
+  signalId: string;
+  proposedLat: number;
+  proposedLng: number;
+  proposedName?: string | null;
+  note?: string | null;
 }
 
 interface PointInput {
@@ -128,6 +138,39 @@ function signalInArea(inArea: (locationId: string) => boolean, signal: SignalLoc
 /** The location a Signal shows: general, else origin, else destination. */
 function shownLocation(signal: SignalLocations): string | null {
   return signal.locationId ?? signal.originId ?? signal.destinationId ?? null;
+}
+
+/** The team a pipeline-filed challenge goes to: the one whose scope holds
+ *  `locationId` (a scope location is the place itself or one of its
+ *  ancestors). The most specific scope wins (a district team before a state
+ *  team); between teams scoped at one level, the team created first. Null
+ *  when none holds it: a team with no scope is global monitoring, not the
+ *  owner of every place, so a platform admin decides. */
+async function teamHolding(
+  db: Pick<Context["prisma"], "locations" | "teamLocations">,
+  locationId: string | null,
+): Promise<string | null> {
+  if (!locationId) return null;
+  const place = await db.locations.findUnique({
+    where: { id: locationId },
+    select: { id: true, ancestorIds: true },
+  });
+  if (!place) return null;
+  const scopes = await db.teamLocations.findMany({
+    where: { locationId: { in: [place.id, ...place.ancestorIds] } },
+    select: {
+      teamId: true,
+      location: { select: { level: true } },
+      team: { select: { createdAt: true } },
+    },
+  });
+  scopes.sort(
+    (a, b) =>
+      b.location.level - a.location.level ||
+      a.team.createdAt.getTime() - b.team.createdAt.getTime() ||
+      a.teamId.localeCompare(b.teamId),
+  );
+  return scopes[0]?.teamId ?? null;
 }
 
 function signalNotFound(signalId: string): GraphQLError {
@@ -390,6 +433,103 @@ export const signalLocationChallengeResolvers = {
       return challenge;
     },
 
+    // The pipeline files one when the place a Signal's text names is in
+    // another state than the point its source sent (Exponential #1653): the
+    // Signal stays at the source point and the text place is proposed
+    // (D-0283). A mutation of its own: `submitSignalLocationChallenge` stays a
+    // person's, for a team.
+    fileSignalLocationChallengeFromPipeline: async (
+      _parent: unknown,
+      { input }: { input: PipelineFileInput },
+      context: Context,
+    ) => {
+      const user = requireRole(context, ["admin", "pipeline"]);
+      assertPoint(input.proposedLat, input.proposedLng, "The proposed point's");
+      const note = trimText(input.note, NOTE_MAX, "note");
+      const proposedName = trimText(input.proposedName, NAME_MAX, "proposedName");
+
+      const signal = await context.prisma.signals.findUnique({
+        where: { id: input.signalId },
+        select: { id: true },
+      });
+      if (!signal) throw signalNotFound(input.signalId);
+      // As for a person's: a point outside every loaded admin area could not
+      // be accepted.
+      const placement = await resolveContainingAdminArea(
+        context.prisma,
+        input.proposedLat,
+        input.proposedLng,
+      );
+      if (!placement) throw placeOutsideCoverage();
+
+      // One open challenge per Signal. The pipeline never supersedes: the open
+      // one (a person's, or its own from an earlier run) stays as it is and
+      // is returned, so a re-run or a replay files nothing new.
+      const openOne = (db: Pick<Context["prisma"], "signalLocationChallenges">) =>
+        db.signalLocationChallenges.findFirst({
+          where: { signalId: signal.id, status: OPEN_CHALLENGE_STATUS },
+        });
+      let challenge;
+      try {
+        challenge = await context.prisma.$transaction(async (tx) => {
+          // Lock the Signal first, as filing by a person and deciding do.
+          await tx.$queryRaw`SELECT id FROM "signals" WHERE id = ${signal.id} FOR UPDATE`;
+          if (await openOne(tx)) return null;
+          // Read where the Signal is under the lock: it is the place a
+          // decision replaces. The pipeline keeps the Signal at its source
+          // point and proposes the place its text names (D-0283), so the team
+          // whose area holds the proposed place decides (D-0295).
+          const current = await tx.signals.findUnique({
+            where: { id: signal.id },
+            select: { originId: true, destinationId: true, locationId: true },
+          });
+          if (!current) throw signalNotFound(signal.id);
+          const teamId = await teamHolding(tx, placement.id);
+          return tx.signalLocationChallenges.create({
+            data: {
+              signalId: signal.id,
+              status: OPEN_CHALLENGE_STATUS,
+              origin: "PIPELINE",
+              teamId,
+              createdBy: user.id,
+              note,
+              proposedLat: input.proposedLat,
+              proposedLng: input.proposedLng,
+              proposedName,
+              previousLocationId: shownLocation(current),
+            },
+          });
+        });
+      } catch (err) {
+        // The partial unique index caught one filed at the same moment.
+        if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) throw err;
+        challenge = null;
+      }
+      if (!challenge) {
+        const open = await openOne(context.prisma);
+        if (open) return open;
+        // It was open a moment ago and has been decided since.
+        throw new GraphQLError("Another challenge on this signal was just filed and decided; try again", {
+          extensions: { code: "CONFLICT" },
+        });
+      }
+
+      void logActivity(context.prisma, {
+        userId: user.id,
+        action: "signal.location_challenge.file",
+        resourceType: "signal",
+        resourceId: signal.id,
+        metadata: {
+          challengeId: challenge.id,
+          origin: "PIPELINE",
+          teamId: challenge.teamId,
+          proposedLat: input.proposedLat,
+          proposedLng: input.proposedLng,
+        },
+      });
+      return challenge;
+    },
+
     decideSignalLocationChallenge: async (
       _parent: unknown,
       args: { id: string; decision: Decision; point?: PointInput | null },
@@ -424,12 +564,24 @@ export const signalLocationChallengeResolvers = {
       const decided = { decidedBy: user.id, decidedAt: new Date() };
 
       if (args.decision === "DECLINE") {
-        // Conditional on still open, so a concurrent decision wins once.
-        const { count } = await context.prisma.signalLocationChallenges.updateMany({
-          where: { id: challenge.id, status: OPEN_CHALLENGE_STATUS },
-          data: { status: "declined", ...decided },
+        // A decline is a judgement too: recorded with the status change, and
+        // the Signal is left as it is.
+        await context.prisma.$transaction(async (tx) => {
+          // Conditional on still open, so a concurrent decision wins once.
+          const { count } = await tx.signalLocationChallenges.updateMany({
+            where: { id: challenge.id, status: OPEN_CHALLENGE_STATUS },
+            data: { status: "declined", ...decided },
+          });
+          if (count === 0) throw decidedMeanwhile();
+          await recordDecision(tx, {
+            decider: { kind: "context", context },
+            decisionType: "SIGNAL_LOCATION_DECIDED",
+            subjectType: "signal",
+            subjectId: challenge.signalId,
+            decidedAt: decided.decidedAt,
+            payload: { challengeId: challenge.id, decision: "DECLINE" },
+          });
         });
-        if (count === 0) throw decidedMeanwhile();
         void logActivity(context.prisma, {
           userId: user.id,
           action: "signal.location_challenge.decline",
@@ -456,13 +608,18 @@ export const signalLocationChallengeResolvers = {
       if (!placement) throw placeOutsideCoverage();
       if (!isPlatformAdmin(user) && !inArea(placement.id)) throw placeOutsideTeamArea();
       // The team may have lost the Signal since it was filed (its scope
-      // changed, or a source revision moved it).
+      // changed, or a source revision moved it). Not for a pipeline
+      // challenge: it goes to the team of the proposed place, and the Signal
+      // sits in another state, at its source point, by design (D-0283,
+      // D-0295). For those the check on the proposed place above is the
+      // team's scope.
+      const signalScoped = challenge.origin !== "PIPELINE";
       const signal = await context.prisma.signals.findUnique({
         where: { id: challenge.signalId },
         select: { originId: true, destinationId: true, locationId: true },
       });
       if (!signal) throw signalNotFound(challenge.signalId);
-      if (!signalInArea(inArea, signal)) throw outsideTeamScope();
+      if (signalScoped && !signalInArea(inArea, signal)) throw outsideTeamScope();
 
       const pointId = await pointFor(context, place, placement.id);
       const countryId = await countryOfPointUnder(context, pointId, placement.id);
@@ -484,7 +641,7 @@ export const signalLocationChallengeResolvers = {
           },
         });
         if (!current) throw signalNotFound(challenge.signalId);
-        if (!signalInArea(inArea, current)) throw outsideTeamScope();
+        if (signalScoped && !signalInArea(inArea, current)) throw outsideTeamScope();
 
         // Conditional on still open. An open challenge is never rewritten (a
         // new one supersedes it), so this writes exactly the place read above.
@@ -509,12 +666,30 @@ export const signalLocationChallengeResolvers = {
           },
         });
         // What the correction overwrote, so it can be undone by hand.
-        return {
+        const overwritten = {
           locationId: current.locationId,
           originId: current.originId,
           destinationId: current.destinationId,
           countryIds: current.countries.map((c) => c.id),
         };
+        // The decision, in the same transaction: no record, no change. It
+        // replaces the last decision that placed this Signal.
+        await recordDecision(tx, {
+          supersedesId: await supersededDecisionId(tx, "signal", challenge.signalId, "SIGNAL_LOCATION_DECIDED"),
+          decider: { kind: "context", context },
+          decisionType: "SIGNAL_LOCATION_DECIDED",
+          subjectType: "signal",
+          subjectId: challenge.signalId,
+          decidedAt: decided.decidedAt,
+          payload: {
+            challengeId: challenge.id,
+            decision: args.decision,
+            appliedLocationId: pointId,
+            point: { lat: place.lat, lng: place.lng, name: place.name },
+            previous: overwritten,
+          },
+        });
+        return overwritten;
       });
 
       void logActivity(context.prisma, {

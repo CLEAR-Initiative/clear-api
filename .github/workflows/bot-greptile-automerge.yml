@@ -21,6 +21,11 @@ name: Bot / Greptile auto-merge
 # Greptile's own check passes even when it leaves findings, so its conclusion only tells
 # us a review happened. Greptile also skips some pushes; no review on the head = no merge.
 #
+# Protected paths: a PR that touches a path in .github/CODEOWNERS (read from the base branch)
+# also needs an approval on its latest commit from one of that path's owners. There's no
+# Actions event this workflow can safely use for a review, so re-run it by hand after the
+# approval (command below).
+#
 # Kill switch (Greptile trial):  gh workflow disable bot-greptile-automerge.yml
 # Re-evaluate a PR by hand (e.g. after resolving a Greptile thread — there's no Actions
 # event for that):              gh workflow run bot-greptile-automerge.yml -f pr=<number>
@@ -138,6 +143,15 @@ jobs:
               if (pr.draft) return skip('the PR is a draft');
               if (pr.labels.some(l => l.name === LABEL)) return skip(`the PR has the \`${LABEL}\` label`);
 
+              // Protected paths (Release Standards §2A, tier T3): each changed file that
+              // .github/CODEOWNERS on the base branch lists needs an approval, on this commit,
+              // from one of its owners. The AI review never replaces a code owner.
+              const gaps = await codeOwnerGaps(number, sha);
+              if (gaps.length) {
+                return skip(`protected paths need a code owner's approval on \`${short}\`: ${gaps.join('; ')}. ` +
+                  `After the approval, re-run with \`gh workflow run bot-greptile-automerge.yml -f pr=${number}\``);
+              }
+
               const { data: { check_runs: runs } } = await github.rest.checks.listForRef({
                 owner, repo, ref: sha, check_name: 'Greptile Review', filter: 'latest',
               });
@@ -208,6 +222,13 @@ jobs:
                 if (now.base.ref !== base) return skip(`the PR now targets \`${now.base.ref}\``);
                 if (now.draft) return skip('the PR is a draft');
                 if (now.labels.some(l => l.name === LABEL)) return skip(`the PR has the \`${LABEL}\` label`);
+                // An owner can withdraw an approval during the waits without moving the head,
+                // so read the reviews again right before every merge attempt.
+                const gapsNow = await codeOwnerGaps(number, sha);
+                if (gapsNow.length) {
+                  return skip(`protected paths need a code owner's approval on \`${short}\`: ${gapsNow.join('; ')}. ` +
+                    `After the approval, re-run with \`gh workflow run bot-greptile-automerge.yml -f pr=${number}\``);
+                }
                 try {
                   // Pinned to the reviewed commit: GitHub refuses the merge if the head has moved
                   // (409) or a required check hasn't passed (405).
@@ -234,6 +255,66 @@ jobs:
                     `If nothing else changes on the PR, re-run with \`gh workflow run bot-greptile-automerge.yml -f pr=${number}\`.`);
                 }
               }
+            }
+
+            // Returns one line per owner group that still has to approve, or [] when none.
+            // Reads CODEOWNERS from the base branch, never from the PR, so a PR cannot
+            // change its own owners. Supports the pattern forms the CODEOWNERS files use:
+            // a leading /, a trailing / for a directory, and * within one path segment.
+            async function codeOwnerGaps(number, sha) {
+              let text;
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path: '.github/CODEOWNERS', ref: base });
+                text = Buffer.from(data.content, 'base64').toString('utf8');
+              } catch (e) {
+                if (e.status === 404) return [];
+                throw e;
+              }
+              const rules = text.split('\n')
+                .map(l => l.replace(/#.*/, '').trim())
+                .filter(Boolean)
+                .map(l => {
+                  const [pattern, ...owners] = l.split(/\s+/);
+                  return { re: toRegex(pattern), pattern, owners: owners.map(o => o.replace(/^@/, '').toLowerCase()) };
+                });
+              const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+              const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+              // GitHub lists at most 3,000 files. A protected file past that limit would be
+              // missed, so an incomplete list fails closed.
+              const { data: prFiles } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+              if (files.length < prFiles.changed_files) {
+                return [`a code owner for all ${prFiles.changed_files} changed files (GitHub listed only ${files.length}; merge this PR by hand)`];
+              }
+
+              const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
+              const latest = new Map();
+              for (const r of reviews) {
+                if (r.user && r.state !== 'COMMENTED') latest.set(r.user.login.toLowerCase(), r);
+              }
+              const approvers = new Set([...latest]
+                .filter(([, r]) => r.state === 'APPROVED' && r.commit_id === sha)
+                .map(([login]) => login));
+
+              const missing = new Map();
+              for (const p of paths) {
+                let rule;
+                for (const r of rules) if (r.re.test(p)) rule = r;  // the last match wins
+                if (!rule || !rule.owners.length || rule.owners.some(o => approvers.has(o))) continue;
+                const who = rule.owners.map(o => '@' + o).join(' or ');
+                if (!missing.has(who)) missing.set(who, []);
+                missing.get(who).push(`\`${p}\``);
+              }
+              return [...missing].map(([who, ps]) => `${who} for ${ps.slice(0, 5).join(', ')}${ps.length > 5 ? ` and ${ps.length - 5} more` : ''}`);
+            }
+
+            function toRegex(pattern) {
+              let p = pattern;
+              const anchored = p.startsWith('/');
+              if (anchored) p = p.slice(1);
+              if (p.endsWith('/')) p = p.slice(0, -1);
+              const body = p.split('').map(c => c === '*' ? '[^/]*' : c === '?' ? '[^/]' : c.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('');
+              const prefix = anchored || p.includes('/') ? '^' : '^(?:.*/)?';
+              return new RegExp(`${prefix}${body}(?:/.*)?$`);
             }
 
             async function report(number, text) {

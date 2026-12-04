@@ -304,7 +304,9 @@ describe("eventsPendingAlert", () => {
         severity: { gte: 3 },
         alerts: { none: {} },
         isDummy: false,
-        lastSignalCreatedAt: { gte: expect.any(Date) }, // 48h age bound (default)
+        // Both 48h bounds: heard-recently AND (began-recently OR onset unknown).
+        lastSignalCreatedAt: { gte: expect.any(Date) },
+        OR: [{ startedAt: null }, { startedAt: { gte: expect.any(Date) } }],
       },
       orderBy: [{ firstSignalCreatedAt: "asc" }, { id: "asc" }],
       take: 500, // clamped down from 9999
@@ -320,13 +322,33 @@ describe("eventsPendingAlert", () => {
         alerts: { none: {} },
         isDummy: false,
         lastSignalCreatedAt: { gte: expect.any(Date) },
+        OR: [{ startedAt: null }, { startedAt: { gte: expect.any(Date) } }],
       },
       orderBy: [{ firstSignalCreatedAt: "asc" }, { id: "asc" }],
       take: 100,
     });
   });
 
-  it("omits the age bound when maxAgeHours is 0", async () => {
+  it("bounds the onset at the SAME cutoff as the signal time", async () => {
+    // One value, two bounds — no second knob to tune, and no way for them to
+    // drift apart (clear #1732).
+    const findMany = vi.fn(async () => []);
+    await eventResolvers.Query.eventsPendingAlert(
+      {},
+      { maxAgeHours: 6 },
+      ctx({ events: { findMany }, disasterTypes: disasterTypes() }),
+    );
+    const where = findMany.mock.calls[0]![0].where as {
+      lastSignalCreatedAt: { gte: Date };
+      OR: [{ startedAt: null }, { startedAt: { gte: Date } }];
+    };
+    expect(where.OR[1].startedAt.gte.getTime()).toBe(where.lastSignalCreatedAt.gte.getTime());
+    // And it really is 6 hours back, not the 48h default.
+    expect(Date.now() - where.lastSignalCreatedAt.gte.getTime()).toBeGreaterThan(5.9 * 3_600_000);
+    expect(Date.now() - where.lastSignalCreatedAt.gte.getTime()).toBeLessThan(6.1 * 3_600_000);
+  });
+
+  it("omits BOTH age bounds when maxAgeHours is 0", async () => {
     const findMany = vi.fn(async () => []);
     await eventResolvers.Query.eventsPendingAlert({}, { maxAgeHours: 0 }, ctx({ events: { findMany }, disasterTypes: disasterTypes() }));
     expect(findMany).toHaveBeenCalledWith({
@@ -531,15 +553,19 @@ describe("markTranslated", () => {
 
 describe("updateSignalLocation", () => {
   function prismaFor(signalExists = true, locationExists = true) {
-    return {
+    const prisma = {
       signals: {
-        findUnique: vi.fn(async () => (signalExists ? { id: "s1" } : null)),
+        findUnique: vi.fn(async () => (signalExists ? { id: "s1", locationId: null, locationCorrectedAt: null } : null)),
+        findUniqueOrThrow: vi.fn(async () => ({ id: "s1", locationId: "loc-1" })),
         update: vi.fn(async ({ data }: { data: { locationId: string } }) => ({ id: "s1", ...data })),
       },
       locations: {
         findUnique: vi.fn(async () => (locationExists ? { id: "loc-1" } : null)),
       },
+      $queryRaw: vi.fn(async () => []),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
     };
+    return prisma;
   }
 
   it("accepts a pipeline-role user (the drain locates push-feed signals)", async () => {

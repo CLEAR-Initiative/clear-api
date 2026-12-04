@@ -61,9 +61,9 @@ export const webhookTypeDef = gql`
     attemptNumber: Int!
     """Last response HTTP status code, if the target responded."""
     responseStatus: Int
-    """Truncated response body (max 8 KiB)."""
+    """Short, sanitised snippet of the response body (control characters removed, max 256 characters)."""
     responseBody: String
-    """Network or transport error message, if the request never got a response."""
+    """Why the attempt failed without a 2xx: a network, TLS or timeout error, a blocked (non-public) target, or a redirect that was not followed."""
     error: String
     """Non-null once a 2xx was received. Terminal state."""
     succeededAt: DateTime

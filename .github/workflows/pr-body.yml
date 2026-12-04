@@ -1,0 +1,58 @@
+name: PR body
+
+# Adds an empty "Manual deploy steps" section to a PR into dev that was opened
+# without one, and tells the author what to write. `gh pr create --body` and most
+# agents skip .github/pull_request_template.md, so the section went missing and
+# the check in check.yml failed late, after the test suite.
+# The added section is blank, so that check still fails until the author fills it in.
+
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  add-manual-deploy-steps:
+    name: Add missing Manual deploy steps section
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: .github/pull_request_template.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const fs = require('fs');
+            const pr = context.payload.pull_request;
+            const body = pr.body || '';
+            if (/^#{2,6}[ \t]*manual deploy steps[ \t]*$/im.test(body)) return;
+
+            // Take the section, with its instructions, from the PR template.
+            const tpl = fs.readFileSync('.github/pull_request_template.md', 'utf8');
+            const start = tpl.search(/^## Manual deploy steps[ \t]*$/m);
+            if (start < 0) return core.warning('The PR template has no "## Manual deploy steps" section.');
+            const next = tpl.slice(start + 1).search(/^## /m);
+            const section = (next < 0 ? tpl.slice(start) : tpl.slice(start, start + 1 + next)).trim();
+
+            await github.rest.pulls.update({
+              ...context.repo, pull_number: pr.number,
+              body: `${body.trimEnd()}\n\n${section}\n`,
+            });
+            await github.rest.issues.createComment({
+              ...context.repo, issue_number: pr.number,
+              body: [
+                `@${pr.user.login} this PR had no \`## Manual deploy steps\` section, so I added an empty one to the description. CI fails until it is filled in.`,
+                '',
+                '- Nothing to do by hand when this ships? Write exactly `None`. Do not add a reason that names `dev`, `prod` or `staging`.',
+                '- Otherwise list each step with its command, one checkbox per environment, and a ticket for the prod step.',
+                '',
+                'Editing the description re-runs the check.',
+              ].join('\n'),
+            });

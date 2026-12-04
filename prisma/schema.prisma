@@ -19,6 +19,59 @@ enum AlertStatus {
   @@map("alert_status")
 }
 
+/// What kind of human judgement a DecisionRecord holds (ADR-0024). Adding a
+/// value is a migration.
+enum DecisionType {
+  /// A person accepted or rejected a case proposal.
+  CASE_PROPOSAL_DECIDED
+  /// A person accepted, corrected or declined a Location challenge.
+  SIGNAL_LOCATION_DECIDED
+  /// A person set a Signal's severity.
+  SIGNAL_SEVERITY_SET
+  /// Unused: Crisis decisions are not recorded until the ontology owner settles
+  /// how a Crisis is created. Kept because removing a Postgres enum value is a
+  /// destructive migration.
+  CRISIS_CREATED
+  /// Unused (see CRISIS_CREATED).
+  CRISIS_EVENT_ADDED
+  /// Unused (see CRISIS_CREATED).
+  CRISIS_EVENT_REMOVED
+  /// Unused (see CRISIS_CREATED).
+  CRISIS_EDITED
+  /// Unused (see CRISIS_CREATED).
+  CRISIS_DELETED
+  /// A person raised an Alert on an Event.
+  ALERT_RAISED
+  /// A person changed an Alert.
+  ALERT_UPDATED
+  /// A person deleted an Alert.
+  ALERT_DELETED
+  /// A person created an Event.
+  EVENT_CREATED
+  /// A person changed an Event.
+  EVENT_UPDATED
+  /// A person escalated an Event (in code: raised or joined its Alert).
+  EVENT_ESCALATED
+  /// A person deleted an Event.
+  EVENT_DELETED
+  /// A person created a manual Signal.
+  SIGNAL_CREATED
+  /// A person deleted a Signal.
+  SIGNAL_DELETED
+  /// A person reviewed a hotline (ground) thread.
+  GROUND_THREAD_REVIEWED
+
+  @@map("decision_type")
+}
+
+/// Who filed a Location challenge.
+enum SignalLocationChallengeOrigin {
+  PERSON
+  PIPELINE
+
+  @@map("signal_location_challenge_origin")
+}
+
 enum DetectionStatus {
   raw
   processed
@@ -46,6 +99,17 @@ enum Frequency {
   daily
   weekly
   monthly
+}
+
+/// How an alert email was actually delivered to one recipient. `individual`
+/// = its own email, one per alert. `digest` = rolled up with the recipient's
+/// other alerts from the same window into a single email, which is what keeps
+/// an ingestion burst from becoming a mail flood (clear #1731).
+enum AlertEmailDelivery {
+  individual
+  digest
+
+  @@map("alert_email_delivery")
 }
 
 /// Signal processing status — the durable drain marker for the Celery→Dagster
@@ -117,6 +181,7 @@ model user {
   defaultTeam   teams?  @relation("DefaultTeam", fields: [defaultTeamId], references: [id], onDelete: SetNull)
 
   alerts                 userAlerts[]
+  alertEmails            alertEmailQueue[]
   apiKeys                apiKeys[]
   notifications          notifications[]
   organisations          organisationUsers[]
@@ -135,6 +200,7 @@ model user {
   developerProfile       developerProfile?
   signalSourceGrants     apiSignalSourceGrant[]  @relation("GrantHolder")
   signalSourceGrantsMade apiSignalSourceGrant[]  @relation("GrantIssuer")
+  decisionRecords        decisionRecords[]       @relation("DecisionRecordDecidedBy")
 }
 
 /// Append-only audit / analytics log. Every meaningful user-initiated
@@ -510,6 +576,9 @@ model locations {
   ///   - 'source-centroid'    — source coordinate detected as a district
   ///                            centroid (fake precision); event attributed
   ///                            to the containing admin unit
+  ///   - 'seed'               — a town loaded from a list (OSM, OCHA,
+  ///                            GeoNames) for a district whose town GeoNames
+  ///                            lacks (scripts/seed-sudan-district-town-aliases.ts)
   /// Null for legacy rows created before this field existed.
   pointType String? @map("point_type")
 
@@ -547,6 +616,7 @@ model locations {
   unresolvedPlaceNameStates      unresolvedPlaceNames[]       @relation("UnresolvedPlaceNameState")
   unresolvedPlaceNameCountries   unresolvedPlaceNames[]       @relation("UnresolvedPlaceNameCountry")
   unresolvedPlaceNameSignalAreas unresolvedPlaceNameSignals[] @relation("UnresolvedPlaceNameSignalArea")
+  signalSites                    signalSites[]
   placeAliasScopes               placeAliases[]               @relation("PlaceAliasScope")
   placeAliasLocations            placeAliases[]               @relation("PlaceAliasLocation")
 
@@ -704,6 +774,12 @@ model signals {
   title       String?
   description String?
   severity    Int? // 1-5 scale; from data source or estimated by pipeline
+  /// Relevance (0-1): how likely the Signal reports a real humanitarian
+  /// event, as Jev computed it when the drain classified the Signal
+  /// (1 - P("none")). Grouping skips a Signal below the pipeline's threshold.
+  /// Null means not classified (before #1612, or never drained), never 0.
+  /// Written by markSignalsProcessed(items:); CHECK 0 <= relevance <= 1.
+  relevance   Float?
   /// Reported fatalities/casualties for this signal. Sourced from ACLED's
   /// `fatalities` field directly, and parsed from raw text for Dataminr
   /// (regex: "X killed", "X dead", "X fatalities", etc.).
@@ -754,6 +830,12 @@ model signals {
   /// (updateSignalContent) keeps the corrected location and countries.
   locationCorrectedAt DateTime? @map("location_corrected_at")
 
+  /// When a person last set this Signal's severity (a DecisionRecord of type
+  /// SIGNAL_SEVERITY_SET). From then on a pipeline write keeps the person's
+  /// severity (ADR-0024). Null while the severity is the source's or the
+  /// pipeline's.
+  severityCorrectedAt DateTime? @map("severity_corrected_at")
+
   /// The location the pipeline gave this Signal (general location, else
   /// origin, else destination), kept when the first accepted Location
   /// challenge overwrote it, so location precision (ADR-0012) measures the
@@ -791,6 +873,9 @@ model signals {
   unresolvedPlaceNames     unresolvedPlaceNameSignals[]
   estimates                estimate[]
   locationOutcomes         signalLocationOutcomes[]
+  /// The other places the Signal's text names (ADR-0025). The primary
+  /// location stays in `locationId`; grouping reads that column only.
+  otherSites               signalSites[]
 
   @@unique([sourceId, externalId])
   @@index([sourceId])
@@ -939,12 +1024,18 @@ model signalLocationChallenges {
   signal   signals @relation(fields: [signalId], references: [id], onDelete: Cascade)
 
   /// The team it was filed for: only that team's admin, or a platform admin,
-  /// decides it. Null on challenges filed before teams were recorded, which
-  /// only a platform admin decides.
+  /// decides it. Null on challenges filed before teams were recorded, and on
+  /// a pipeline challenge when no team's area holds the Signal's location,
+  /// which only a platform admin decides.
   teamId String? @map("team_id")
   team   teams?  @relation(fields: [teamId], references: [id], onDelete: SetNull)
 
-  /// Auth user id of whoever filed the challenge.
+  /// Who filed it: a person in the app, or the pipeline when the place a
+  /// Signal's text names is in another state than the point its source sent.
+  origin SignalLocationChallengeOrigin @default(PERSON)
+
+  /// Auth user id of whoever filed the challenge: the pipeline's service
+  /// user when the origin is PIPELINE.
   createdBy String   @map("created_by")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -1121,8 +1212,10 @@ model alerts {
   /// history series.
   raisedByRunKind      LocationRunKind? @map("raised_by_run_kind")
 
-  event      events       @relation(fields: [eventId], references: [id])
-  userAlerts userAlerts[]
+
+  event       events            @relation(fields: [eventId], references: [id])
+  userAlerts  userAlerts[]
+  emailQueue  alertEmailQueue[]
 
   /// One alert per event. Status transitions (draft → published → archived)
   /// update this row in place; they do not create new ones.
@@ -1222,6 +1315,67 @@ model userAlerts {
   @@index([alertId])
   @@index([userId, viewedAt])
   @@map("user_alerts")
+}
+
+/// One pending-or-sent alert EMAIL for one recipient — the durable queue that
+/// lets alert email be decided in batches instead of one-at-a-time.
+///
+/// `createAlert` used to call the email provider inline, so a burst of alerts
+/// became a burst of email: 48 alerts in 3.7s once put 48 messages in every
+/// matching subscriber's inbox (clear #1731). It now writes a row here instead
+/// and a Dagster schedule flushes the queue, which is the only place that knows
+/// how much mail a recipient is about to receive and can roll it into one
+/// digest.
+///
+/// Deliberately NOT folded into `userAlerts`. That row is the in-app inbox
+/// entry, written for every matched user including those with
+/// `emailNotification: false` — a larger audience than email has. More
+/// decisively, it is written from four call sites (`createAlert`,
+/// `notifyAlertSubscribers`, `notifyAlertDigest`, `event.resolver`), so an
+/// `emailedAt` column there would make all four implicitly enqueue email —
+/// including `notifyAlertSubscribers`, which already sends its own. That is a
+/// double send, not a naming quibble.
+model alertEmailQueue {
+  id      String @id @default(cuid())
+  userId  String @map("user_id")
+  alertId String @map("alert_id")
+
+  /// When the alert was raised and the email became due. The rolling window
+  /// that decides individual-vs-digest is measured on this, not on `sentAt` —
+  /// a recipient's load is what the alerts did, not when we got round to them.
+  queuedAt DateTime @default(now()) @map("queued_at")
+  /// A flush has taken this row and is building/sending its message. Null =
+  /// available. Claiming before sending is what stops two overlapping flushes
+  /// (the sensor deliberately allows a run alongside a STARTED one, and an
+  /// admin can call the mutation by hand) from both reading the same pending
+  /// row and sending the same email twice.
+  ///
+  /// A claim is a lease, not a lock: a flush that dies mid-send leaves the row
+  /// claimed, so a claim older than `ALERT_EMAIL_CLAIM_TTL_MINUTES` is treated
+  /// as abandoned and may be claimed again. That bounds the damage of a crash
+  /// to one duplicate rather than a permanently stuck email.
+  claimedAt DateTime? @map("claimed_at")
+  /// Null while the row is pending. Set only once the provider ACCEPTED the
+  /// message covering it — `sendBulk` returns a boolean per message and does
+  /// not throw on a refusal, so a refused row is released back to pending
+  /// rather than marked sent.
+  sentAt   DateTime? @map("sent_at")
+  /// How it went out, once it has. Null while pending.
+  delivery AlertEmailDelivery? @map("delivery")
+
+  user  user   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  alert alerts @relation(fields: [alertId], references: [id], onDelete: Cascade)
+
+  /// One queue row per (recipient, alert): a retried createAlert must not
+  /// queue a second email for an alert the recipient already has one for.
+  @@unique([userId, alertId])
+  /// The flush's own read: unsent rows, oldest first.
+  @@index([sentAt, queuedAt])
+  /// Finding an abandoned claim to reclaim.
+  @@index([claimedAt])
+  /// The rolling-window count for one recipient.
+  @@index([userId, queuedAt])
+  @@map("alert_email_queue")
 }
 
 // Map the events escaladed by users as alerts which can be further escaladed as crisis
@@ -2555,7 +2709,8 @@ model unresolvedPlaceNames {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
 
-  signals unresolvedPlaceNameSignals[]
+  signals   unresolvedPlaceNameSignals[]
+  proposals placeNameProposals[]
 
   @@index([status, signalCount(sort: Desc)])
   @@index([stateLocationId])
@@ -2590,6 +2745,46 @@ model unresolvedPlaceNameSignals {
   @@index([signalId])
   @@index([areaLocationId])
   @@map("unresolved_place_name_signals")
+}
+
+/// A place proposal (ADR-0019, decision D-0296): the typed result of one
+/// place research Task (`place_name.locate.web`, ADR-0010). One row per
+/// completed Task. A Worker writes it; a decider reads it in the Places pane
+/// and may resolve the queue row with its point. A newer proposal replaces
+/// the older one in the pane; the older row stays as history.
+model placeNameProposals {
+  id String @id @default(cuid())
+
+  unresolvedPlaceNameId String               @map("unresolved_place_name_id")
+  unresolvedPlaceName   unresolvedPlaceNames @relation(fields: [unresolvedPlaceNameId], references: [id], onDelete: Cascade)
+  /// The Task that produced it. One proposal per Task.
+  taskId                String               @unique @map("task_id")
+  task                  task                 @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  /// "found", "not_found" or "not_a_place" (DB CHECK).
+  outcome       String
+  /// The point, for "found" only (DB CHECK). Inside the row's country.
+  latitude      Float?
+  longitude     Float?
+  /// The name of the place as the Worker found it. "found" only.
+  nameFound     String? @map("name_found")
+  /// "high", "medium" or "low" (DB CHECK). "found" only.
+  confidence    String?
+  /// Why the Worker gives this result.
+  reason        String
+  /// `[{ url, quote }]`: an absolute http(s) URL and the source's own words.
+  sources       Json    @default("[]")
+  /// Skill or handler version string that produced the proposal.
+  methodVersion String  @map("method_version")
+
+  /// The decider who resolved the row with this proposal's point, and when.
+  usedById String?   @map("used_by_id")
+  usedAt   DateTime? @map("used_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([unresolvedPlaceNameId, createdAt(sort: Desc)])
+  @@map("place_name_proposals")
 }
 
 /// A spelling that CLEAR maps to a CLEAR location. Unique on
@@ -3151,8 +3346,9 @@ model task {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  impactPriors  impactPrior[]
-  caseProposals caseProposal[]
+  impactPriors       impactPrior[]
+  caseProposals      caseProposal[]
+  placeNameProposals placeNameProposals[]
 
   /// (status, kind, created_at) serves the oldest-first claim; the partial
   /// unique `tasks_open_subject_uk` — one PENDING/LEASED Task per (kind,
@@ -3435,4 +3631,79 @@ model apiSignalSourceGrant {
   @@unique([userId, dataSourceId])
   @@index([userId])
   @@map("api_signal_source_grants")
+}
+
+/// The decision log (ADR-0024): one row per human judgement, written in the
+/// same transaction as the change it records. Append-only: no code path
+/// updates or deletes a row; a later decision points at the one it
+/// supersedes. A pipeline write never creates a row. Not the Activity log:
+/// that is best-effort product analytics, this is the record the pipeline
+/// must honour.
+model decisionRecords {
+  id String @id @default(cuid())
+
+  /// Only increases; the pipeline's cursor. A rolled-back transaction
+  /// consumes a number, so gaps are normal.
+  sequence BigInt @unique @default(autoincrement())
+
+  decisionType DecisionType @map("decision_type")
+
+  /// "signal" | "case_proposal"; later "event", "alert", "crisis".
+  subjectType String @map("subject_type")
+  subjectId   String @map("subject_id")
+
+  /// The person who decided. Null only after that user was deleted: the
+  /// record stays.
+  decidedById String?  @map("decided_by")
+  decidedBy   user?    @relation("DecisionRecordDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+  decidedAt   DateTime @default(now()) @map("decided_at")
+
+  /// The person acted through the CLEAR Agent.
+  viaAgent Boolean @default(false) @map("via_agent")
+
+  /// Why. Required per type in recordDecision, not here.
+  rationale     String?
+  evidenceCited Json?   @map("evidence_cited")
+  /// Per type: old value, new value, ids.
+  payload       Json
+
+  supersedesId String?           @map("supersedes_id")
+  supersedes   decisionRecords?  @relation("DecisionRecordSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict)
+  supersededBy decisionRecords[] @relation("DecisionRecordSupersedes")
+
+  correlationId     String? @map("correlation_id")
+  clientRequestId   String? @map("client_request_id")
+  definitionVersion String  @map("definition_version")
+
+  @@index([subjectType, subjectId, sequence])
+  @@map("decision_records")
+}
+
+/// What an other site of a Signal is (ADR-0025). One value today; the role
+/// of a site (impact, origin, destination) is a later decision (#1657).
+enum SignalSiteKind {
+  /// A place the Signal's text names, that the pipeline resolved.
+  NAMED_SITE
+
+  @@map("signal_site_kind")
+}
+
+/// An other site of a Signal: a resolved place that its text names, beside
+/// the primary location (ADR-0025, D-0287). Written by the pipeline with
+/// `setSignalOtherSites`, which replaces a Signal's whole set. No service
+/// that groups or measures reads this table: grouping and location
+/// precision read the primary location only.
+model signalSites {
+  signalId   String         @map("signal_id")
+  signal     signals        @relation(fields: [signalId], references: [id], onDelete: Cascade)
+  locationId String         @map("location_id")
+  location   locations      @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  kind       SignalSiteKind @default(NAMED_SITE)
+  /// The name as the Signal's text gives it.
+  name       String?
+  createdAt  DateTime       @default(now()) @map("created_at")
+
+  @@id([signalId, locationId])
+  @@index([locationId])
+  @@map("signal_sites")
 }

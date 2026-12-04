@@ -2,7 +2,8 @@
  * POST /webhooks/glitchtip
  *
  * GlitchTip's Alert Rules push here when an issue matches. We validate a
- * shared-secret query token, load matching subscriptions, persist a
+ * shared-secret query token, file an Exponential bug ticket and post the
+ * alert to Matrix (both optional), load matching subscriptions, persist a
  * WebhookDelivery row per subscription, and fire the first attempts in
  * the background. Response is 202 Accepted — delivery is asynchronous
  * from GlitchTip's perspective.
@@ -39,9 +40,11 @@ import { env } from "../utils/env.js";
 import { attemptDelivery } from "../services/webhook/deliver.js";
 import {
   formatGlitchtipAlert,
+  formatOpenObserveAlert,
   matrixConfigFromEnv,
   postMatrixMessage,
 } from "../services/webhook/matrix.js";
+import { exponentialBugConfigFromEnv, fileBugTicket } from "../services/webhook/exponential.js";
 
 const router = Router();
 
@@ -107,16 +110,23 @@ router.post("/glitchtip", async (req: Request, res: Response) => {
   const eventType = extractEventType(payload);
   const eventId = extractEventId(payload);
 
-  // Post to the Matrix alerts room, if configured. Fire-and-forget:
-  // independent of subscriptions, never blocks or fails the 202.
+  // File the alert as an Exponential bug ticket, then post it to the Matrix
+  // alerts room with the ticket link. Each half is optional and configured on
+  // its own. Fire-and-forget: independent of subscriptions, never blocks or
+  // fails the 202.
   const matrix = matrixConfigFromEnv(env);
-  if (matrix) {
-    // Format inside the task: a malformed payload must not throw here and
-    // skip the subscription fan-out below.
+  const exponential = exponentialBugConfigFromEnv(env);
+  if (matrix || exponential) {
+    // Inside the task: a malformed payload must not throw here and skip the
+    // subscription fan-out below. `fileBugTicket` never throws, and a failed
+    // call still posts the alert, without the link.
     void Promise.resolve()
-      .then(() => postMatrixMessage(matrix, formatGlitchtipAlert(payload)))
+      .then(async () => {
+        const ticket = exponential ? await fileBugTicket(exponential, payload) : null;
+        if (matrix) await postMatrixMessage(matrix, formatGlitchtipAlert(payload, { ticket }));
+      })
       .catch((e) => {
-        console.error("[webhook-receive] matrix post threw:", e);
+        console.error("[webhook-receive] ticket or matrix post threw:", e);
       });
   }
 
@@ -174,6 +184,55 @@ router.post("/glitchtip", async (req: Request, res: Response) => {
     delivered_to: deliveries.length,
     event_type: eventType,
   });
+});
+
+/**
+ * POST /webhooks/openobserve
+ *
+ * OpenObserve alerts (clear-infra `alerts/`, e.g. a data source gone LATE)
+ * post here, and we post one message to the same Matrix alerts room as
+ * GlitchTip. Nothing else: no Exponential ticket, no subscription fan-out.
+ *
+ * The token travels in the `X-Webhook-Token` header (an OpenObserve
+ * destination can send headers) and is the alert senders' shared secret,
+ * GLITCHTIP_WEBHOOK_TOKEN: rotating it means re-running clear-infra's
+ * `scripts/import_alerts.sh` too.
+ *
+ * Unlike the GlitchTip route, the post is awaited and a failure answers
+ * 502: OpenObserve then counts the notification as not sent and sends it
+ * again at its next evaluation, instead of staying silent for its silence
+ * window.
+ */
+router.post("/openobserve", async (req: Request, res: Response) => {
+  if (!env.GLITCHTIP_WEBHOOK_TOKEN) {
+    return res.status(503).json({ error: "Webhook receiver not configured" });
+  }
+  const providedToken = req.get("x-webhook-token") ?? "";
+  if (!providedToken || !constantTimeEqual(providedToken, env.GLITCHTIP_WEBHOOK_TOKEN)) {
+    return res.status(401).json({ error: "Invalid token" });
+  }
+
+  const payload = req.body;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return res.status(400).json({ error: "Body must be JSON object" });
+  }
+
+  const matrix = matrixConfigFromEnv(env);
+  if (!matrix) {
+    return res.status(503).json({ error: "Matrix posting not configured" });
+  }
+
+  let posted = false;
+  try {
+    posted = await postMatrixMessage(matrix, formatOpenObserveAlert(payload));
+  } catch (e) {
+    // postMatrixMessage never throws; a malformed payload is the only way here.
+    console.error("[webhook-openobserve] format or post threw:", e);
+  }
+  if (!posted) {
+    return res.status(502).json({ error: "Matrix post failed" });
+  }
+  return res.status(202).json({ posted: true });
 });
 
 export const webhooksRouter = router;

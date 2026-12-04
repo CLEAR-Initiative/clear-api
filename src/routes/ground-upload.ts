@@ -20,14 +20,19 @@
  * skipped counts; re-uploading the same export is idempotent and creates
  * zero duplicates (deterministic externalIds + unique constraint).
  *
- * Precedent: routes/upload.ts (multipart handling, auth resolution,
- * multer error mapping).
+ * Order, as in routes/upload.ts: a rate limit per client address, then
+ * auth and role from the request headers, and only then multer, so no body
+ * byte is read for a caller who may not upload. Each media file's
+ * content type is stored only when GROUND_MEDIA_CONTENT_TYPES allows it,
+ * else as `application/octet-stream` (see utils/upload-policy.ts).
  */
 
 import { Router, type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { prisma } from "../lib/prisma.js";
-import { resolveRequestAuth } from "../utils/request-auth.js";
+import { resolveRequestAuthOnce } from "../utils/request-auth.js";
+import { preAuthLimit } from "../utils/rate-limit.js";
+import { storedGroundContentType } from "../utils/upload-policy.js";
 import {
   groundMediaKey,
   ingestWhatsAppExport,
@@ -49,6 +54,23 @@ const upload = multer({
   limits: { fileSize: MAX_FILE_SIZE, files: MAX_MEDIA_FILES + 1 },
 });
 
+async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { user } = await resolveRequestAuthOnce(req);
+    if (!user) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    if (!GROUND_UPLOAD_ROLES.has(user.role ?? "")) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
 function uploadFields(req: Request, res: Response, next: NextFunction): void {
   upload.fields([
     { name: "chat", maxCount: 1 },
@@ -66,18 +88,8 @@ function uploadFields(req: Request, res: Response, next: NextFunction): void {
   });
 }
 
-router.post("/", uploadFields, async (req, res) => {
+router.post("/", preAuthLimit("ground-upload"), authenticate, uploadFields, async (req, res) => {
   try {
-    const { user } = await resolveRequestAuth(req.headers);
-    if (!user) {
-      res.status(401).json({ error: "Unauthorized" });
-      return;
-    }
-    if (!GROUND_UPLOAD_ROLES.has(user.role ?? "")) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-
     const groundSourceId = typeof req.body?.groundSourceId === "string" ? req.body.groundSourceId : "";
     if (!groundSourceId) {
       res.status(400).json({ error: "groundSourceId is required" });
@@ -100,7 +112,7 @@ router.post("/", uploadFields, async (req, res) => {
     const mediaFiles: UploadedMediaFile[] = (files?.media ?? []).map((f) => ({
       originalname: f.originalname,
       buffer: f.buffer,
-      mimetype: f.mimetype,
+      mimetype: storedGroundContentType(f.mimetype),
     }));
 
     const result = await ingestWhatsAppExport({

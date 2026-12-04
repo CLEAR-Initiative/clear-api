@@ -22,6 +22,31 @@ export const signalTypeDef = gql`
     NEEDS_RECOMPUTE
   }
 
+  """What an other site of a Signal is (ADR-0025)."""
+  enum SignalSiteKind {
+    """A place the Signal's text names, that the pipeline resolved."""
+    NAMED_SITE
+  }
+
+  """An other site of a Signal: a place its text names, beside the primary
+  location (\`generalLocation\`). Grouping reads the primary location only."""
+  type SignalSite {
+    """The CLEAR location of the site (a level-4 point or an admin area)."""
+    location: Location!
+    """The name as the Signal's text gives it."""
+    name: String
+    kind: SignalSiteKind!
+  }
+
+  """One other site to store on a Signal (\`setSignalOtherSites\`)."""
+  input SignalSiteInput {
+    locationId: String!
+    """The name as the Signal's text gives it."""
+    name: String
+    """Defaults to NAMED_SITE."""
+    kind: SignalSiteKind
+  }
+
   """A source observation ingested from a data source or filed manually.
   Upstream source payloads are stored internally and are not returned on this type."""
   type Signal {
@@ -51,6 +76,19 @@ export const signalTypeDef = gql`
     """Stable upstream identifier (e.g. "acled:{event_id_cnty}"). Used to
     deduplicate ingestion — (source, externalId) is unique."""
     externalId: String
+    """How exactly the source placed its own coordinates, read from the stored
+    source payload. ACLED only (its \`geo_precision\`): 1 = the exact place,
+    2 = the centroid of a town or area near it, 3 = the centroid of a district
+    or wider region. Null for other sources, or when the payload has no valid
+    value."""
+    sourcePrecision: Int
+    """The source's own latitude for the signal, in decimal degrees, read from
+    the stored source payload. ACLED only. This is where the source put the
+    event, which can differ from the signal's stored location (a place of the
+    same name). Read it with \`sourcePrecision\`. Null for other sources."""
+    sourceLatitude: Float
+    """The source's own longitude, as \`sourceLatitude\`."""
+    sourceLongitude: Float
     publishedAt: DateTime!
     collectedAt: DateTime!
     url: String
@@ -58,6 +96,12 @@ export const signalTypeDef = gql`
     description: String
     """Severity score (1–5). From data source or estimated by pipeline."""
     severity: Int
+    """Relevance (0–1): how likely this signal reports a real humanitarian
+    event, as the pipeline's classifier scored it when it processed the
+    signal. Signals below the pipeline's threshold are not grouped into
+    events. Null means not classified (signals processed before it was
+    recorded, or never processed), never 0."""
+    relevance: Float
     """Reported casualties for the signal. Sourced from ACLED's fatalities
     field; for some other feeds, parsed from the raw text via regex."""
     casualties: Int
@@ -92,6 +136,11 @@ export const signalTypeDef = gql`
     destinationLocation: Location
     """General location (when no origin/destination)."""
     generalLocation: Location
+    """The other places the signal's text names, beside its primary location
+    (ADR-0025). Empty when the text names one place or none. Never one of the
+    signal's own general, origin or destination locations. Grouping does not
+    read these."""
+    otherSites: [SignalSite!]!
     """Events this signal is linked to."""
     events: [Event!]!
     """User feedback on this signal."""
@@ -104,5 +153,10 @@ export const signalTypeDef = gql`
     person corrected it); null when the location is the source's. Source
     revisions keep a corrected location."""
     locationCorrectedAt: DateTime
+    """When a person last set this signal's severity (updateSignalSeverity
+    from a signed-in user); null while the severity is the source's or the
+    pipeline's. A pipeline write keeps a decided severity: a refused write
+    returns the signal with the kept severity and this field set."""
+    severityCorrectedAt: DateTime
   }
 `;

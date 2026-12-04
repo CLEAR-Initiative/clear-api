@@ -8,6 +8,7 @@ These are the defaults every CLI command in this repo should target.
 
 - **Workspace**: `clear`
 - **Product**: `clear`
+- **Label rubric**: Exponential page `cmx1xdbcr000wl208qi4ft6ou` ([CLEAR label rubric](https://www.exponential.im/w/clear/pages/cmx1xdbcr000wl208qi4ft6ou)). Give every new ticket the labels it asks for.
 - (Optional) **Default feature**: _(none)_ — tickets in this repo roll up under multiple features, so pass `--feature <cuid>` per ticket as needed.
 
 `exponential workspaces set-default clear` is set on the local CLI, so `--workspace` can be omitted in most commands. `--product` is always required.

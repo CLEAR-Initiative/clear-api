@@ -16,6 +16,7 @@ import {
   trustedFrontendBase,
   type TouchpointParams,
 } from "../services/branding.js";
+import { redactEmails } from "../utils/log-redact.js";
 
 const THROTTLE_MS = 5 * 60 * 1000; // 5 minutes between verification requests
 
@@ -92,12 +93,12 @@ export const authResolvers = {
           fromName: sender.fromName,
         });
         console.log(
-          `[AUTH] Verification email sent to ${user.email}`,
+          `[AUTH] Verification email sent to user ${user.id}`,
         );
       } catch (error) {
         console.error(
-          `[AUTH] Failed to send verification email to ${user.email}:`,
-          error instanceof Error ? error.message : error,
+          `[AUTH] Failed to send verification email to user ${user.id}:`,
+          redactEmails(error instanceof Error ? error.message : String(error), user.email),
         );
         throw new GraphQLError(
           "Failed to send verification email. Please try again later.",

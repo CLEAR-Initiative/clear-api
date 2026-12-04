@@ -1,6 +1,6 @@
 import type { Context } from "../context.js";
 import { logActivity, logActivityOrThrow } from "../utils/activity-log.js";
-import { requireRole } from "../utils/auth-guard.js";
+import { PIPELINE_ROLE, requireRole } from "../utils/auth-guard.js";
 import { env } from "../utils/env.js";
 import {
   computeAgentMetrics,
@@ -18,6 +18,7 @@ import {
   type LocationPrecisionMetricsInput,
 } from "../services/location-precision-metrics.js";
 import { computeMetricSeries, metricDefinitions, type MetricSeriesInput } from "../services/metric-registry.js";
+import { computeSourceScorecard, type SourceScorecardInput } from "../services/source-scorecard.js";
 import {
   createMetricAnnotation,
   deleteMetricAnnotation,
@@ -44,6 +45,11 @@ export const metricsResolvers = {
     ) => {
       requireRole(context, ["admin"]);
       return computeLocationPrecisionMetrics(context.prisma, args.input ?? {});
+    },
+    /** Source scorecard v1 (#1615). Admin, and the pipeline, which exports it to the operations dashboard. */
+    sourceScorecard: async (_parent: unknown, args: { input?: SourceScorecardInput | null }, context: Context) => {
+      requireRole(context, ["admin", PIPELINE_ROLE]);
+      return computeSourceScorecard(context.prisma, args.input ?? {});
     },
     agentMetrics: async (
       _parent: unknown,

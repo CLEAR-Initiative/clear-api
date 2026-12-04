@@ -60,11 +60,22 @@ export const queryTypeDef = gql`
       """Only rows of this area. A country keeps all its rows. A state, or a
       place under a state, keeps the rows of that state."""
       areaLocationId: String
+      """Only rows by their place research: a result of any outcome, one
+      outcome, or no result. The newest place proposal of a row counts; an
+      older one is history. The order of the list does not change."""
+      research: UnresolvedPlaceNameResearchFilter
       """Max rows to return (1 to 200, default 50)."""
       first: Int
       """Rows to skip (default 0)."""
       offset: Int
     ): UnresolvedPlaceNamesPage!
+
+    """One row of the unresolved place-name queue, or null when there is
+    none. For a client that follows one row, for example its place research
+    (\`research\`), without reading the list again. Auth: a platform admin,
+    or a team admin when the row is inside their team's area (FORBIDDEN
+    otherwise)."""
+    unresolvedPlaceName(id: String!): UnresolvedPlaceName
 
     """Places a queued name can mean, for a decider: up to 5 GeoNames
     candidates and up to 5 CLEAR districts or landmarks with a similar name,
@@ -126,8 +137,25 @@ export const queryTypeDef = gql`
     unless \`first\` is given. Admin/pipeline only."""
     eventMembers(eventId: String!, first: Int): [Signal!]!
 
-    """List events. Requires authentication. includeDummy defaults to false."""
-    events(teamId: String, includeDummy: Boolean, lastSignalSince: DateTime, limit: Int): [Event!]!
+    """The decisions feed (ADR-0024): DecisionRecords with a sequence greater
+    than \`sinceSequence\`, in sequence order, one page at a time. Start at 0;
+    pass each page's \`lastSequence\` back as \`sinceSequence\`. Ordered by
+    \`sequence\` only, never by \`decidedAt\`. A rolled-back transaction uses a
+    sequence number, so gaps are normal: keep reading after the last row
+    returned. Records commit in sequence order, so the feed never passes a
+    record whose transaction is still open. \`types\` keeps only those decision types (all when omitted or
+    empty). \`first\` is the page size: 500 by default, at most 1000 (a larger
+    value is cut to 1000). Admin and pipeline only."""
+    decisions(sinceSequence: Int!, types: [DecisionType!], first: Int = 500): DecisionPage!
+
+    """List events. Requires authentication. includeDummy defaults to false.
+    Paged mode (the pipeline): pass \`first\` (at most 1000; a larger value is
+    cut to 1000), and \`after\` with the last id of the previous page. Rows
+    come in id order, and the next page starts after \`after\`. Keep reading
+    until a page comes back empty. \`limit\` (newest by lastSignalCreatedAt, at
+    most 5000) applies only outside paged mode; with \`first\` or \`after\` it
+    is ignored."""
+    events(teamId: String, includeDummy: Boolean, lastSignalSince: DateTime, limit: Int, first: Int, after: String): [Event!]!
 
     """Look up an event by ID. Requires authentication. Non-admins can only access events within their team scope."""
     event(id: String!): Event
@@ -159,8 +187,12 @@ export const queryTypeDef = gql`
     queued), oldest-first by the event's earliest-signal timestamp — the Dagster
     alert-stage queue. \`first\` caps the
     batch (default 100, max 500); \`minSeverity\` floors the severity (default 4);
-    \`maxAgeHours\` bounds staleness on the latest signal's real-world time so the
-    historical backlog / backdated backfill never alerts (default 48; 0 disables).
+    \`maxAgeHours\` bounds staleness TWICE, at the same value: the latest signal's
+    publication time (when we heard), so the historical backlog and backdated
+    backfill never alert; and the event's \`startedAt\` (when it began), so a fresh
+    post about a months-old incident does not either. An event with no resolvable
+    onset passes the second bound — for a breaking-news feed that is the normal
+    case — and is held only by the first (default 48; 0 disables both).
     Admin/pipeline only."""
     eventsPendingAlert(first: Int = 100, minSeverity: Int = 4, maxAgeHours: Int = 48): [Event!]!
 
@@ -381,6 +413,15 @@ export const queryTypeDef = gql`
     364 days with BAD_USER_INPUT. See \`LocationPrecisionMetrics\` and ADR-0012."""
     locationPrecisionMetrics(input: LocationPrecisionMetricsInput): LocationPrecisionMetrics!
 
+    """Source scorecard v1 (#1615): per data source, over a range of UTC
+    days (default: the last 30), the ingested Signals per day, the days with
+    none, freshness against the expected cadence (a source with none is
+    listed as \`NO_CADENCE_SET\`) and the ingest lag (median, p90).
+    Read-only, counts only. Admin and the pipeline's service role (which
+    exports it to the operations dashboard). Refuses an inverted range or
+    one over 92 days with BAD_USER_INPUT. See \`SourceScorecard\`."""
+    sourceScorecard(input: SourceScorecardInput): SourceScorecard!
+
     """CLEAR Agent usage: cost, latency, turns, Conversations, users, tool
     calls and the pages questions came from, over a range (default: the last
     12 ISO weeks). A turn is an Answer with recorded usage. Counts, sums and
@@ -470,8 +511,10 @@ export const queryTypeDef = gql`
     that is the whole country or holds \`withinLocationId\`. Its hit has
     \`source: ALIAS\` and a \`locationId\`, with the location's point as the
     coordinates. Then GeoNames (\`source: GEONAMES\`): an exact normalised-name
-    match, then a \`pg_trgm\` fuzzy match, preferring populated places / admin
-    areas (feature class P/A) and the more-populous tie-break. \`countryCode\`
+    match, then a \`pg_trgm\` fuzzy match. On each tier a populated place
+    (feature class P) comes before an admin area (class A), so a town wins
+    against the district record of the same name; the more populous breaks a
+    tie. \`countryCode\`
     (ISO-3166-1 alpha-2, e.g. \"SD\") scopes the search; omit to search every
     loaded country. \`minSimilarity\` (default 0.4) floors the fuzzy match.
     Arabic names (GeoNames' Arabic alternate names) match exactly only: no
