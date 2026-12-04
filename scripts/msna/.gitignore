@@ -1,1 +1,8 @@
 IOM_MSNA_Admin2_Output_Tables.xlsx
+
+# The processed outputs are the same partner data in another shape — 20 MB of
+# IOM MSNA admin-2 indicator tables per run. They were committed in May 2026
+# alongside this .gitignore, which had already excluded the source workbook.
+# Regenerate them locally with process_msna.py; do not commit them
+# (clear-home ADR-0002, clear #1806).
+outputs/
