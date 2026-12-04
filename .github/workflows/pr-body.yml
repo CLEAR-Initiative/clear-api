@@ -18,7 +18,7 @@ permissions:
 jobs:
   add-manual-deploy-steps:
     name: Add missing Manual deploy steps section
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
