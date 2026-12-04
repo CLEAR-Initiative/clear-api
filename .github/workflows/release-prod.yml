@@ -21,6 +21,9 @@ jobs:
     # from another branch would publish that branch's code as :prod. Only ever
     # tag/build from the prod branch.
     if: github.ref == 'refs/heads/prod'
+    # The prod environment has a required reviewer, so a prod image is built
+    # and tagged only after a person approves this run.
+    environment: prod
     runs-on: ubuntu-latest
     permissions:
       contents: write
