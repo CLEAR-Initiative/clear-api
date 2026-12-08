@@ -183,6 +183,13 @@
           Never expose API keys in client-side code or version control. Store them in environment variables or a secrets manager.
         </div>
 
+        <p>A key does what your account can do, or less. When you create a key you choose its access:</p>
+        <ul>
+          <li><strong>Full</strong> (scope <code>full</code>, the default): everything your account can do.</li>
+          <li><strong>Read-only</strong> (scope <code>read</code>): queries only. Every mutation and upload returns <code>FORBIDDEN</code> with <code>subCode: READ_ONLY_KEY</code>.</li>
+        </ul>
+        <p>Use a read-only key for anything that only reads, such as a dashboard or an AI agent. A scope never gives a key more than your account has.</p>
+
         <h3>Session Cookies (browser apps)</h3>
         <p>Sign in via the REST auth API. The session cookie is set automatically and sent with subsequent requests:</p>
         <pre><code>// Sign in
@@ -2799,6 +2806,12 @@ admin of its organisation, or a platform admin.</td>
     <td><code>expiresAt</code></td>
     <td><code>DateTime</code></td>
     <td>Optional expiration date. Omit for a key that never expires.</td>
+  </tr><tr>
+    <td><code>scopes</code></td>
+    <td><code>[String!]</code></td>
+    <td>Scopes for the key. Omit for a full key (`[&quot;full&quot;]`). Use `[&quot;read&quot;]`
+for a read-only key. `feedback:read` can be added to `read` on a key
+of an admin account.</td>
   </tr></tbody></table><h3 id="type-createbriefinput"><code>CreateBriefInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>cadence</code></td>
     <td><code>BriefCadence!</code></td>
@@ -6247,6 +6260,13 @@ check for this request.</td>
     <td><code>prefix</code></td>
     <td><code>String!</code></td>
     <td>Short prefix for identification (e.g. sk_live_abc1).</td>
+  </tr><tr>
+    <td><code>scopes</code></td>
+    <td><code>[String!]!</code></td>
+    <td>What this key may do, inside its owner's role. `full`: everything the
+owner may do. `read`: reads only; every mutation and upload is refused.
+A resource scope such as `feedback:read` opens one read that needs it.
+A scope never adds power the owner's role does not have.</td>
   </tr><tr>
     <td><code>expiresAt</code></td>
     <td><code>DateTime</code></td>

@@ -298,6 +298,13 @@ export function renderDocsBody(schema: SchemaData): string {
           Never expose API keys in client-side code or version control. Store them in environment variables or a secrets manager.
         </div>
 
+        <p>A key does what your account can do, or less. When you create a key you choose its access:</p>
+        <ul>
+          <li><strong>Full</strong> (scope <code>full</code>, the default): everything your account can do.</li>
+          <li><strong>Read-only</strong> (scope <code>read</code>): queries only. Every mutation and upload returns <code>FORBIDDEN</code> with <code>subCode: READ_ONLY_KEY</code>.</li>
+        </ul>
+        <p>Use a read-only key for anything that only reads, such as a dashboard or an AI agent. A scope never gives a key more than your account has.</p>
+
         <h3>Session Cookies (browser apps)</h3>
         <p>Sign in via the REST auth API. The session cookie is set automatically and sent with subsequent requests:</p>
         <pre><code>// Sign in

@@ -28,6 +28,7 @@ import { Router, json } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { resolveRequestAuth } from "../utils/request-auth.js";
+import { keyCanWrite, READ_ONLY_KEY_MESSAGE } from "../utils/api-key-scopes.js";
 import { ingestLiveMessages } from "../services/ground-live-ingest.js";
 
 const router = Router();
@@ -60,13 +61,18 @@ router.use(json({ limit: "5mb" }));
 
 router.post("/", async (req, res) => {
   try {
-    const { user } = await resolveRequestAuth(req.headers);
+    const { user, keyScopes } = await resolveRequestAuth(req.headers);
     if (!user) {
       res.status(401).json({ error: "Unauthorized" });
       return;
     }
     if (!GROUND_INGEST_ROLES.has(user.role ?? "")) {
       res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    // A key without the `full` scope cannot write (ADR-0027).
+    if (!keyCanWrite(keyScopes)) {
+      res.status(403).json({ error: READ_ONLY_KEY_MESSAGE });
       return;
     }
 

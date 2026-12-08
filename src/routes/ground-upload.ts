@@ -31,6 +31,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import multer from "multer";
 import { prisma } from "../lib/prisma.js";
 import { resolveRequestAuthOnce } from "../utils/request-auth.js";
+import { keyCanWrite, READ_ONLY_KEY_MESSAGE } from "../utils/api-key-scopes.js";
 import { preAuthLimit } from "../utils/rate-limit.js";
 import { storedGroundContentType } from "../utils/upload-policy.js";
 import {
@@ -56,13 +57,18 @@ const upload = multer({
 
 async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { user } = await resolveRequestAuthOnce(req);
+    const { user, keyScopes } = await resolveRequestAuthOnce(req);
     if (!user) {
       res.status(401).json({ error: "Unauthorized" });
       return;
     }
     if (!GROUND_UPLOAD_ROLES.has(user.role ?? "")) {
       res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    // A key without the `full` scope cannot write (ADR-0027).
+    if (!keyCanWrite(keyScopes)) {
+      res.status(403).json({ error: READ_ONLY_KEY_MESSAGE });
       return;
     }
     next();

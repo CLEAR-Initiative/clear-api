@@ -32,6 +32,7 @@ import { prisma } from "../lib/prisma.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { writeArrivalOutcomes } from "../services/signal-location-outcomes.js";
 import { resolveRequestAuth } from "../utils/request-auth.js";
+import { keyCanWrite, READ_ONLY_KEY_MESSAGE } from "../utils/api-key-scopes.js";
 
 const router = Router();
 
@@ -93,13 +94,18 @@ router.use(json({ limit: "1mb" }));
 
 router.post("/", async (req, res) => {
   try {
-    const { user } = await resolveRequestAuth(req.headers);
+    const { user, keyScopes } = await resolveRequestAuth(req.headers);
     if (!user) {
       res.status(401).json({ error: "Unauthorized" });
       return;
     }
     if (!X_INGEST_ROLES.has(user.role ?? "")) {
       res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    // A key without the `full` scope cannot write (ADR-0027).
+    if (!keyCanWrite(keyScopes)) {
+      res.status(403).json({ error: READ_ONLY_KEY_MESSAGE });
       return;
     }
 

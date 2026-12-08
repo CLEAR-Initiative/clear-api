@@ -4,6 +4,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { auth, type Session, type User } from "../lib/auth.js";
 import { prisma } from "../lib/prisma.js";
 import { hashKey } from "./api-key.js";
+import type { KeyScopes } from "./api-key-scopes.js";
 
 export type AuthMethod = "session" | "api-key" | null;
 
@@ -17,6 +18,11 @@ export interface ResolvedAuth {
   user: User | null;
   session: Session | null;
   authMethod: AuthMethod;
+  /**
+   * The scopes of the API key that identified `user` (ADR-0027); `null` for a
+   * session and for an anonymous request. A key without `full` cannot write.
+   */
+  keyScopes: KeyScopes;
   /**
    * The request also carried a valid key of the `agent` service user in
    * `X-Clear-Agent-Key`: it came from clear-mvp's CLEAR Agent. Says nothing
@@ -107,6 +113,7 @@ export async function resolveRequestAuth(
   let user: User | null = null;
   let session: Session | null = null;
   let authMethod: AuthMethod = null;
+  let keyScopes: KeyScopes = null;
 
   // 1. Cookie-based session (Better Auth).
   try {
@@ -131,6 +138,7 @@ export async function resolveRequestAuth(
         if (apiKey) {
           user = apiKey.user as unknown as User;
           authMethod = "api-key";
+          keyScopes = apiKey.scopes;
           touchLastUsed(apiKey);
         }
       } catch (err) {
@@ -147,13 +155,13 @@ export async function resolveRequestAuth(
   //    unauthenticated; `requireAuth` will then surface the standard
   //    "You must be logged in" error.
   if (user && user.isActive === false) {
-    return { user: null, session: null, authMethod: null, viaAgent: false };
+    return { user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false };
   }
 
   // 4. CLEAR Agent marker, checked only when there is a user to act for.
   const viaAgent = user ? await isAgentRequest(headers) : false;
 
-  return { user, session, authMethod, viaAgent };
+  return { user, session, authMethod, keyScopes, viaAgent };
 }
 
 const resolvedByRequest = new WeakMap<IncomingMessage, Promise<ResolvedAuth>>();
