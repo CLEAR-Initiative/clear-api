@@ -1520,6 +1520,9 @@ model apiKeys {
   name       String
   prefix     String
   keyHash    String    @unique @map("key_hash")
+  // What this key may do, inside its owner's role (ADR-0027). `full` is a key
+  // as it was before scopes; without it the key cannot write.
+  scopes     String[]  @default(["full"])
   expiresAt  DateTime? @map("expires_at")
   lastUsedAt DateTime? @map("last_used_at")
   revokedAt  DateTime? @map("revoked_at")

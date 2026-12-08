@@ -2,6 +2,7 @@ import { GraphQLError } from "graphql";
 import type { Context } from "../context.js";
 import { isPlatformAdmin, requireContentReader, requireNonWorkerContentReader } from "../utils/auth-guard.js";
 import { generateApiKey } from "../utils/api-key.js";
+import { resolveNewKeyScopes } from "../utils/api-key-scopes.js";
 
 export const apiKeyResolvers = {
   Query: {
@@ -20,7 +21,7 @@ export const apiKeyResolvers = {
   Mutation: {
     createApiKey: async (
       _parent: unknown,
-      args: { input: { name: string; expiresAt?: string } },
+      args: { input: { name: string; expiresAt?: string; scopes?: string[] | null } },
       context: Context,
     ) => {
       // Approved users only — blocks pending accounts. A pending user
@@ -29,6 +30,10 @@ export const apiKeyResolvers = {
       // PENDING_APPROVAL` so the portal UI renders the waiting screen
       // language verbatim.
       const user = requireNonWorkerContentReader(context);
+
+      // Checked before any lookup: a bad scope list costs no query. A scope
+      // only narrows what the owner's role allows (ADR-0027).
+      const scopes = resolveNewKeyScopes(args.input.scopes, user);
 
       const activeCount = await context.prisma.apiKeys.count({
         where: { userId: user.id, revokedAt: null },
@@ -48,6 +53,7 @@ export const apiKeyResolvers = {
           name: args.input.name,
           prefix,
           keyHash,
+          scopes,
           expiresAt: args.input.expiresAt
             ? new Date(args.input.expiresAt)
             : null,

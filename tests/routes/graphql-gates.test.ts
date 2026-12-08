@@ -9,7 +9,10 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import http, { type Server } from "node:http";
 
-const { getSessionMock } = vi.hoisted(() => ({ getSessionMock: vi.fn() }));
+const { getSessionMock, findApiKeyMock } = vi.hoisted(() => ({
+  getSessionMock: vi.fn(),
+  findApiKeyMock: vi.fn(async (): Promise<unknown> => null),
+}));
 
 vi.mock("../../src/lib/auth.js", () => ({
   auth: { api: { getSession: getSessionMock } },
@@ -17,7 +20,7 @@ vi.mock("../../src/lib/auth.js", () => ({
 
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
-    apiKeys: { findUnique: vi.fn(async () => null), update: vi.fn(async () => ({})) },
+    apiKeys: { findUnique: findApiKeyMock, update: vi.fn(async () => ({})) },
   },
 }));
 
@@ -130,6 +133,19 @@ describe("/graphql gates", () => {
   it("refuses a pending account's multipart upload from the headers alone (403)", async () => {
     signInAs("pending");
     const status = await headOnly({
+      "Content-Type": "multipart/form-data; boundary=x",
+      "Content-Length": String(15 * 1024 * 1024),
+    });
+    expect(status).toBe(403);
+  });
+
+  it("refuses a read-only API key's multipart upload from the headers alone (403)", async () => {
+    findApiKeyMock.mockResolvedValueOnce({
+      id: "k1", revokedAt: null, expiresAt: null, scopes: ["read"],
+      user: { id: "u1", role: "admin", isActive: true },
+    });
+    const status = await headOnly({
+      Authorization: "Bearer sk_live_read_only_test_key",
       "Content-Type": "multipart/form-data; boundary=x",
       "Content-Length": String(15 * 1024 * 1024),
     });

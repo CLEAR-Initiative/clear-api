@@ -44,8 +44,14 @@ import { taskResolvers } from "./task.resolver.js";
 import { metricsResolvers } from "./metrics.resolver.js";
 import { briefResolvers } from "./brief.resolver.js";
 import { decisionResolvers } from "./decision.resolver.js";
+import { guardMutationsForReadOnlyKeys } from "./read-only-key-guard.js";
 
-export const resolvers: IResolvers[] = [
+/**
+ * The resolvers as written, before the read-only key guard wraps each
+ * Mutation field. For tests that read a resolver's source; the server uses
+ * `resolvers` below.
+ */
+export const resolverModules: IResolvers[] = [
   scalarResolvers,
   authResolvers,
   userResolvers,
@@ -92,3 +98,9 @@ export const resolvers: IResolvers[] = [
   briefResolvers,
   decisionResolvers,
 ];
+
+/**
+ * Every Mutation field refuses an API key without the `full` scope before its
+ * own resolver runs (ADR-0027).
+ */
+export const resolvers: IResolvers[] = guardMutationsForReadOnlyKeys(resolverModules);

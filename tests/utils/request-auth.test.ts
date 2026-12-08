@@ -14,6 +14,7 @@
  *  - no credentials                  → null / unauthenticated
  *  - getSession throws               → falls through (not fatal)
  *  - valid Bearer sk_live_ API key   → user + authMethod "api-key", lastUsedAt touched
+ *  - key scopes                      → returned for a key, null for a session
  *  - revoked key                     → unauthenticated
  *  - expired key                     → unauthenticated
  *  - not-yet-expired key             → authenticated
@@ -76,6 +77,7 @@ function apiKeyRow(overrides: Record<string, unknown> = {}) {
     keyHash: "irrelevant — matched by mock",
     revokedAt: null,
     expiresAt: null,
+    scopes: ["full"],
     user: { id: "u-apikey", role: "pipeline", isActive: true },
     ...overrides,
   };
@@ -96,7 +98,7 @@ beforeEach(() => {
 describe("resolveRequestAuth — no credentials", () => {
   it("returns a fully-null result when there are no headers at all", async () => {
     const result = await resolveRequestAuth({} as IncomingHttpHeaders);
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
     expect(findUniqueMock).not.toHaveBeenCalled();
   });
 });
@@ -156,6 +158,30 @@ describe("resolveRequestAuth — API key (Bearer sk_live_)", () => {
     expect(result.session).toBeNull();
   });
 
+  it("returns the key's scopes (ADR-0027)", async () => {
+    const { plaintextKey } = generateApiKey();
+    findUniqueMock.mockResolvedValue(apiKeyRow({ scopes: ["read", "feedback:read"] }));
+
+    const result = await resolveRequestAuth({
+      authorization: `Bearer ${plaintextKey}`,
+    } as IncomingHttpHeaders);
+
+    expect(result.keyScopes).toEqual(["read", "feedback:read"]);
+  });
+
+  it("gives a session no scopes, even when a key is also sent", async () => {
+    const { plaintextKey } = generateApiKey();
+    getSessionMock.mockResolvedValue(sessionResult());
+    findUniqueMock.mockResolvedValue(apiKeyRow({ scopes: ["read"] }));
+
+    const result = await resolveRequestAuth({
+      authorization: `Bearer ${plaintextKey}`,
+    } as IncomingHttpHeaders);
+
+    expect(result.authMethod).toBe("session");
+    expect(result.keyScopes).toBeNull();
+  });
+
   it("looks the key up by the SHA-256 hash of the plaintext (not the plaintext)", async () => {
     const { plaintextKey } = generateApiKey();
     findUniqueMock.mockResolvedValue(apiKeyRow());
@@ -211,7 +237,7 @@ describe("resolveRequestAuth — API key (Bearer sk_live_)", () => {
       authorization: `Bearer ${plaintextKey}`,
     } as IncomingHttpHeaders);
 
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
     expect(updateMock).not.toHaveBeenCalled();
   });
 
@@ -261,7 +287,7 @@ describe("resolveRequestAuth — API key (Bearer sk_live_)", () => {
       authorization: `Bearer ${plaintextKey}`,
     } as IncomingHttpHeaders);
 
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
     expect(findUniqueMock).toHaveBeenCalledTimes(1);
     expect(updateMock).not.toHaveBeenCalled();
   });
@@ -274,7 +300,7 @@ describe("resolveRequestAuth — API key (Bearer sk_live_)", () => {
       authorization: `Bearer ${plaintextKey}`,
     } as IncomingHttpHeaders);
 
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
   });
 });
 
@@ -335,7 +361,7 @@ describe("resolveRequestAuth — active-account gate", () => {
       cookie: "better-auth.session_token=abc",
     } as IncomingHttpHeaders);
 
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
   });
 
   it("returns null for an inactive user authenticated via API key", async () => {
@@ -348,7 +374,7 @@ describe("resolveRequestAuth — active-account gate", () => {
       authorization: `Bearer ${plaintextKey}`,
     } as IncomingHttpHeaders);
 
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
   });
 
   it("does not gate a user whose isActive is undefined (only an explicit false)", async () => {
@@ -448,7 +474,7 @@ describe("resolveRequestAuth — CLEAR Agent key (X-Clear-Agent-Key)", () => {
       "x-clear-agent-key": plaintextKey,
     } as IncomingHttpHeaders);
 
-    expect(result).toEqual({ user: null, session: null, authMethod: null, viaAgent: false });
+    expect(result).toEqual({ user: null, session: null, authMethod: null, keyScopes: null, viaAgent: false });
     expect(findUniqueMock).not.toHaveBeenCalled();
   });
 

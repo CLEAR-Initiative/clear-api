@@ -199,6 +199,14 @@ export const devUserResolvers = {
         });
       }
 
+      // The new key keeps the scopes of the newest key it replaces, so a
+      // rotation never turns a read-only key into a full one (ADR-0027).
+      const replaced = await context.prisma.apiKeys.findFirst({
+        where: { userId: user.id, revokedAt: null },
+        orderBy: { createdAt: "desc" },
+        select: { scopes: true },
+      });
+
       // Revoke every active key. Done as updateMany so concurrent rotations
       // converge instead of racing.
       await context.prisma.apiKeys.updateMany({
@@ -226,6 +234,7 @@ export const devUserResolvers = {
           name: "Rotated dev key",
           prefix,
           keyHash,
+          ...(replaced ? { scopes: replaced.scopes } : {}),
           expiresAt: null,
         },
       });

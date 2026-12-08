@@ -8,6 +8,13 @@ export const apiKeyTypeDef = gql`
     name: String!
     """Short prefix for identification (e.g. sk_live_abc1)."""
     prefix: String!
+    """
+    What this key may do, inside its owner's role. \`full\`: everything the
+    owner may do. \`read\`: reads only; every mutation and upload is refused.
+    A resource scope such as \`feedback:read\` opens one read that needs it.
+    A scope never adds power the owner's role does not have.
+    """
+    scopes: [String!]!
     """Optional expiration date. Expired keys are rejected automatically."""
     expiresAt: DateTime
     """When this key was last used to authenticate a request."""
@@ -34,5 +41,11 @@ export const apiKeyTypeDef = gql`
     name: String!
     """Optional expiration date. Omit for a key that never expires."""
     expiresAt: DateTime
+    """
+    Scopes for the key. Omit for a full key (\`["full"]\`). Use \`["read"]\`
+    for a read-only key. \`feedback:read\` can be added to \`read\` on a key
+    of an admin account.
+    """
+    scopes: [String!]
   }
 `;
