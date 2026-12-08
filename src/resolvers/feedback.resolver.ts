@@ -1,8 +1,10 @@
 import { GraphQLError } from "graphql";
 import { canReadSignal } from "../utils/signal-access.js";
 import type { Context } from "../context.js";
-import { isPlatformAdmin, requireNonWorker, resolveTeamMembership } from "../utils/auth-guard.js";
+import { isPlatformAdmin, requireNonWorker, requireRole, resolveTeamMembership } from "../utils/auth-guard.js";
 import { logActivity } from "../utils/activity-log.js";
+import { requireKeyScope, SCOPE_FEEDBACK_READ } from "../utils/api-key-scopes.js";
+import type { Prisma } from "../generated/prisma/client.js";
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
 
@@ -48,9 +50,105 @@ interface ReplyToCommentInput {
   tagUserIds?: string[];
 }
 
+type FeedbackTargetType = "event" | "signal" | "crisis";
+
+interface FeedbacksPageInput {
+  limit?: number | null;
+  offset?: number | null;
+  from?: Date | string | null;
+  to?: Date | string | null;
+  ratingMin?: number | null;
+  ratingMax?: number | null;
+  targetType?: FeedbackTargetType | null;
+  userId?: string | null;
+}
+
+const FEEDBACK_DEFAULT_LIMIT = 25;
+const FEEDBACK_MAX_LIMIT = 100;
+
+/** The lowest and highest rating a user can give. */
+const RATING_MIN = 1;
+const RATING_MAX = 5;
+
+const TARGET_COLUMN: Record<FeedbackTargetType, "eventId" | "signalId" | "crisisId"> = {
+  event: "eventId",
+  signal: "signalId",
+  crisis: "crisisId",
+};
+
+function ratingBound(value: number | null | undefined, name: string, fallback: number): number {
+  if (value === null || value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < RATING_MIN || value > RATING_MAX) {
+    throw new GraphQLError(`${name} must be a whole number from ${RATING_MIN} to ${RATING_MAX}`, {
+      extensions: { code: "BAD_USER_INPUT" },
+    });
+  }
+  return value;
+}
+
+/**
+ * The `where` for the `feedbacks` list.
+ *
+ * The rating range always starts at 1 or above. `user_feedbacks` also holds
+ * system audit rows with `rating = 0` (crisis title edits, see
+ * crisis.resolver.ts); they are not user feedback and never appear here.
+ */
+export function buildFeedbacksWhere(input: FeedbacksPageInput): Prisma.userFeedbacksWhereInput {
+  const min = ratingBound(input.ratingMin, "ratingMin", RATING_MIN);
+  const max = ratingBound(input.ratingMax, "ratingMax", RATING_MAX);
+  if (min > max) {
+    throw new GraphQLError("ratingMin must not be above ratingMax", {
+      extensions: { code: "BAD_USER_INPUT" },
+    });
+  }
+  const where: Prisma.userFeedbacksWhereInput = { rating: { gte: min, lte: max } };
+  if (input.from || input.to) {
+    where.createdAt = {
+      ...(input.from ? { gte: new Date(input.from) } : {}),
+      ...(input.to ? { lte: new Date(input.to) } : {}),
+    };
+  }
+  if (input.targetType) where[TARGET_COLUMN[input.targetType]] = { not: null };
+  if (input.userId) where.userId = input.userId;
+  return where;
+}
+
 // ─── Resolver ────────────────────────────────────────────────────────────────
 
 export const feedbackResolvers = {
+  Query: {
+    /**
+     * Every user's feedback, newest first. The `admin` role is the ceiling;
+     * an API key must also hold `feedback:read` or be a full key (ADR-0027).
+     * A session and a full key pass the scope check.
+     */
+    feedbacks: async (
+      _parent: unknown,
+      args: { input?: FeedbacksPageInput | null },
+      context: Context,
+    ) => {
+      requireRole(context, ["admin"]);
+      requireKeyScope(context.keyScopes, SCOPE_FEEDBACK_READ);
+
+      const input = args.input ?? {};
+      const where = buildFeedbacksWhere(input);
+      const limit = Math.min(Math.max(input.limit ?? FEEDBACK_DEFAULT_LIMIT, 1), FEEDBACK_MAX_LIMIT);
+      const offset = Math.max(input.offset ?? 0, 0);
+
+      const [items, totalCount] = await Promise.all([
+        context.prisma.userFeedbacks.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: limit,
+          skip: offset,
+        }),
+        context.prisma.userFeedbacks.count({ where }),
+      ]);
+
+      return { items, totalCount, hasMore: offset + items.length < totalCount };
+    },
+  },
+
   Mutation: {
     addFeedback: async (
       _parent: unknown,
@@ -279,6 +377,17 @@ export const feedbackResolvers = {
   },
 
   UserFeedback: {
+    targetType: (parent: {
+      eventId: string | null;
+      signalId: string | null;
+      crisisId: string | null;
+    }): FeedbackTargetType | null =>
+      parent.eventId ? "event" : parent.signalId ? "signal" : parent.crisisId ? "crisis" : null,
+    targetId: (parent: {
+      eventId: string | null;
+      signalId: string | null;
+      crisisId: string | null;
+    }) => parent.eventId ?? parent.signalId ?? parent.crisisId ?? null,
     user: (parent: { userId: string }, _args: unknown, { prisma }: Context) => {
       return prisma.user.findUnique({ where: { id: parent.userId } });
     },

@@ -359,6 +359,14 @@ export const queryTypeDef = gql`
     null when the entry is missing or expired (admin/pipeline only)."""
     nominatimCacheEntry(queryHash: String!): NominatimCacheEntry
 
+    # ─── Feedback ────────────────────────────────────────────────────────────
+    """
+    All user feedback on events, signals and crises, newest first. Admin
+    only. A call with an API key also needs the \`feedback:read\` scope (or a
+    full key). System audit rows are left out.
+    """
+    feedbacks(input: FeedbacksPageInput): FeedbacksPage!
+
     # ─── Analytics / audit ───────────────────────────────────────────────────
     """Paginated activity log. Admin only. Newest first."""
     activityLogs(
