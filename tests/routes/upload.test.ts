@@ -61,10 +61,10 @@ describe("POST /api/upload — source-PDF archival", () => {
   const EXPECTED_KEY = `sources/${createHash("sha256").update(PDF).digest("hex")}.pdf`;
 
   /** Register a key→user in the mock and return the plaintext key. No DB. */
-  function mintUserKey(role: string): string {
+  function mintUserKey(role: string, scopes: string[] = ["full"]): string {
     const { plaintextKey, prefix, keyHash } = generateApiKey();
     apiKeyRows.set(keyHash, {
-      id: `key-${role}`, prefix, keyHash, revokedAt: null, expiresAt: null,
+      id: `key-${role}`, prefix, keyHash, revokedAt: null, expiresAt: null, scopes,
       user: { id: `user-${role}`, role, isActive: true },
     });
     return plaintextKey;
@@ -136,6 +136,14 @@ describe("POST /api/upload — source-PDF archival", () => {
   it("rejects an unauthenticated request with 401", async () => {
     const res = await post(PDF);
     expect(res.status).toBe(401);
+    expect(s3SendMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a read-only key, even on the pipeline role (ADR-0027)", async () => {
+    const readOnlyKey = mintUserKey("pipeline", ["read"]);
+    const res = await post(PDF, { Authorization: `Bearer ${readOnlyKey}` });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toMatch(/read-only/);
     expect(s3SendMock).not.toHaveBeenCalled();
   });
 

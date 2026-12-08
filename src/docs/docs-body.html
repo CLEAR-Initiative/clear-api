@@ -183,6 +183,13 @@
           Never expose API keys in client-side code or version control. Store them in environment variables or a secrets manager.
         </div>
 
+        <p>A key does what your account can do, or less. When you create a key you choose its access:</p>
+        <ul>
+          <li><strong>Full</strong> (scope <code>full</code>, the default): everything your account can do.</li>
+          <li><strong>Read-only</strong> (scope <code>read</code>): queries only. Every mutation and upload returns <code>FORBIDDEN</code> with <code>subCode: READ_ONLY_KEY</code>.</li>
+        </ul>
+        <p>Use a read-only key for anything that only reads, such as a dashboard or an AI agent. A scope never gives a key more than your account has.</p>
+
         <h3>Session Cookies (browser apps)</h3>
         <p>Sign in via the REST auth API. The session cookie is set automatically and sent with subsequent requests:</p>
         <pre><code>// Sign in
@@ -577,6 +584,12 @@ queries so a &quot;current view&quot; can compute its own counts.<div class="fie
     <td><code>NominatimCacheEntry</code></td>
     <td>Look up a cached Nominatim geocoder response by query hash. Returns
 null when the entry is missing or expired (admin/pipeline only).<div class="field-args"><span class="arg"><code>queryHash: String!</code></span></div></td>
+  </tr><tr>
+    <td><code>feedbacks</code></td>
+    <td><code>FeedbacksPage!</code></td>
+    <td>All user feedback on events, signals and crises, newest first. Admin
+only. A call with an API key also needs the `feedback:read` scope (or a
+full key). System audit rows are left out.<div class="field-args"><span class="arg"><code>input: FeedbacksPageInput</code></span></div></td>
   </tr><tr>
     <td><code>activityLogs</code></td>
     <td><code>[ActivityLog!]!</code></td>
@@ -2371,7 +2384,7 @@ beforehand, or both.</p><table class="ref-table"><thead><tr><th>Value</th><th>De
 `not_documented` when the method is unknown, e.g. figures backfilled from
 the pipeline's Event fields.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>exposure_model</code></td><td>—</td></tr><tr><td><code>model_inference</code></td><td>—</td></tr><tr><td><code>rapid_assessment</code></td><td>—</td></tr><tr><td><code>formal_assessment</code></td><td>—</td></tr><tr><td><code>registration</code></td><td>—</td></tr><tr><td><code>field_staff_judgement</code></td><td>—</td></tr><tr><td><code>partner_or_cluster_figure</code></td><td>—</td></tr><tr><td><code>prior_caseload_analogue</code></td><td>—</td></tr><tr><td><code>government_figure</code></td><td>—</td></tr><tr><td><code>media_report</code></td><td>—</td></tr><tr><td><code>not_documented</code></td><td>—</td></tr></tbody></table><h3 id="type-estimatemetric"><code>EstimateMetric</code> <span class="type-badge">enum</span></h3><p>Which of the seven distinct figures an Estimate is (the Domain
 Ontology's Metric types). The sector routinely conflates them; keeping
-them apart is the point.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>people_affected</code></td><td>—</td></tr><tr><td><code>people_displaced_new</code></td><td>—</td></tr><tr><td><code>people_displaced_cumulative</code></td><td>—</td></tr><tr><td><code>people_in_need</code></td><td>—</td></tr><tr><td><code>people_targeted</code></td><td>—</td></tr><tr><td><code>people_reached</code></td><td>—</td></tr><tr><td><code>households_affected</code></td><td>—</td></tr></tbody></table><h3 id="type-eventorderby"><code>EventOrderBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>LAST_SIGNAL_DESC</code></td><td>Newest signal first (lastSignalCreatedAt).</td></tr><tr><td><code>LAST_SIGNAL_ASC</code></td><td>Oldest signal first (lastSignalCreatedAt).</td></tr><tr><td><code>CREATED_DESC</code></td><td>Newest first by firstSignalCreatedAt.</td></tr><tr><td><code>CREATED_ASC</code></td><td>Oldest first by firstSignalCreatedAt.</td></tr><tr><td><code>SEVERITY_DESC</code></td><td>—</td></tr><tr><td><code>SEVERITY_ASC</code></td><td>—</td></tr></tbody></table><h3 id="type-frequency"><code>Frequency</code> <span class="type-badge">enum</span></h3><p>How often a user receives alert notifications.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>immediately</code></td><td>—</td></tr><tr><td><code>daily</code></td><td>—</td></tr><tr><td><code>weekly</code></td><td>—</td></tr><tr><td><code>monthly</code></td><td>—</td></tr></tbody></table><h3 id="type-gazetteersource"><code>GazetteerSource</code> <span class="type-badge">enum</span></h3><p>Where a gazetteer answer came from.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>ALIAS</code></td><td>One of CLEAR's own place aliases. `locationId` is set.</td></tr><tr><td><code>GEONAMES</code></td><td>The GeoNames copy.</td></tr></tbody></table><h3 id="type-globalrole"><code>GlobalRole</code> <span class="type-badge">enum</span></h3><p>Assignable global platform roles. `pending` is not in this
+them apart is the point.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>people_affected</code></td><td>—</td></tr><tr><td><code>people_displaced_new</code></td><td>—</td></tr><tr><td><code>people_displaced_cumulative</code></td><td>—</td></tr><tr><td><code>people_in_need</code></td><td>—</td></tr><tr><td><code>people_targeted</code></td><td>—</td></tr><tr><td><code>people_reached</code></td><td>—</td></tr><tr><td><code>households_affected</code></td><td>—</td></tr></tbody></table><h3 id="type-eventorderby"><code>EventOrderBy</code> <span class="type-badge">enum</span></h3><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>LAST_SIGNAL_DESC</code></td><td>Newest signal first (lastSignalCreatedAt).</td></tr><tr><td><code>LAST_SIGNAL_ASC</code></td><td>Oldest signal first (lastSignalCreatedAt).</td></tr><tr><td><code>CREATED_DESC</code></td><td>Newest first by firstSignalCreatedAt.</td></tr><tr><td><code>CREATED_ASC</code></td><td>Oldest first by firstSignalCreatedAt.</td></tr><tr><td><code>SEVERITY_DESC</code></td><td>—</td></tr><tr><td><code>SEVERITY_ASC</code></td><td>—</td></tr></tbody></table><h3 id="type-feedbacktargettype"><code>FeedbackTargetType</code> <span class="type-badge">enum</span></h3><p>What a piece of user feedback is about.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>event</code></td><td>—</td></tr><tr><td><code>signal</code></td><td>—</td></tr><tr><td><code>crisis</code></td><td>—</td></tr></tbody></table><h3 id="type-frequency"><code>Frequency</code> <span class="type-badge">enum</span></h3><p>How often a user receives alert notifications.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>immediately</code></td><td>—</td></tr><tr><td><code>daily</code></td><td>—</td></tr><tr><td><code>weekly</code></td><td>—</td></tr><tr><td><code>monthly</code></td><td>—</td></tr></tbody></table><h3 id="type-gazetteersource"><code>GazetteerSource</code> <span class="type-badge">enum</span></h3><p>Where a gazetteer answer came from.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>ALIAS</code></td><td>One of CLEAR's own place aliases. `locationId` is set.</td></tr><tr><td><code>GEONAMES</code></td><td>The GeoNames copy.</td></tr></tbody></table><h3 id="type-globalrole"><code>GlobalRole</code> <span class="type-badge">enum</span></h3><p>Assignable global platform roles. `pending` is not in this
 enum — those users must go through `approveUser` first. `analyst` is no
 longer global — it is a TeamMemberRole.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>member</code></td><td>—</td></tr><tr><td><code>admin</code></td><td>—</td></tr></tbody></table><h3 id="type-groundpipelinestage"><code>GroundPipelineStage</code> <span class="type-badge">enum</span></h3><p>A clear-pipeline ground drain stage that can give up on a message.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>ENRICH</code></td><td>ground_hotline_enrich — classification + thread draft.</td></tr><tr><td><code>TRANSCRIBE</code></td><td>ground_transcribe — voice-note transcription.</td></tr></tbody></table><h3 id="type-groundtranslationstatus"><code>GroundTranslationStatus</code> <span class="type-badge">enum</span></h3><p>Where a message's on-demand translation stands.</p><table class="ref-table"><thead><tr><th>Value</th><th>Description</th></tr></thead><tbody><tr><td><code>queued</code></td><td>Requested; the pipeline's translate drain hasn't written it yet.</td></tr><tr><td><code>ready</code></td><td>Translated — `text` holds it.</td></tr><tr><td><code>unavailable</code></td><td>Not requested, nothing to translate (no text), or the drain gave
 up. Requesting again re-queues it.</td></tr></tbody></table><h3 id="type-impactpriorstate"><code>ImpactPriorState</code> <span class="type-badge">enum</span></h3><p>The state a V1–V3 whole-prior proposal was left in. Retired: none is
@@ -2799,6 +2812,12 @@ admin of its organisation, or a platform admin.</td>
     <td><code>expiresAt</code></td>
     <td><code>DateTime</code></td>
     <td>Optional expiration date. Omit for a key that never expires.</td>
+  </tr><tr>
+    <td><code>scopes</code></td>
+    <td><code>[String!]</code></td>
+    <td>Scopes for the key. Omit for a full key (`[&quot;full&quot;]`). Use `[&quot;read&quot;]`
+for a read-only key. `feedback:read` can be added to `read` on a key
+of an admin account.</td>
   </tr></tbody></table><h3 id="type-createbriefinput"><code>CreateBriefInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>cadence</code></td>
     <td><code>BriefCadence!</code></td>
@@ -3658,6 +3677,38 @@ Without a severity filter it has no effect.</td>
     <td><code>includeDummy</code></td>
     <td><code>Boolean</code></td>
     <td>—</td>
+  </tr></tbody></table><h3 id="type-feedbackspageinput"><code>FeedbacksPageInput</code> <span class="type-badge">input</span></h3><p>Filters for the `feedbacks` list. Every field is optional.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>limit</code></td>
+    <td><code>Int</code></td>
+    <td>Page size. Default 25, at most 100.</td>
+  </tr><tr>
+    <td><code>offset</code></td>
+    <td><code>Int</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>from</code></td>
+    <td><code>DateTime</code></td>
+    <td>Only feedback created at or after this time.</td>
+  </tr><tr>
+    <td><code>to</code></td>
+    <td><code>DateTime</code></td>
+    <td>Only feedback created at or before this time.</td>
+  </tr><tr>
+    <td><code>ratingMin</code></td>
+    <td><code>Int</code></td>
+    <td>Lowest rating to return, 1 to 5. The app stores 1 for &quot;Issues&quot;.</td>
+  </tr><tr>
+    <td><code>ratingMax</code></td>
+    <td><code>Int</code></td>
+    <td>Highest rating to return, 1 to 5. The app stores 5 for &quot;Helpful&quot;.</td>
+  </tr><tr>
+    <td><code>targetType</code></td>
+    <td><code>FeedbackTargetType</code></td>
+    <td>Only feedback about this kind of thing.</td>
+  </tr><tr>
+    <td><code>userId</code></td>
+    <td><code>String</code></td>
+    <td>Only feedback from this user.</td>
   </tr></tbody></table><h3 id="type-filesignallocationchallengefrompipelineinput"><code>FileSignalLocationChallengeFromPipelineInput</code> <span class="type-badge">input</span></h3><p>A Location challenge the pipeline files after it places a Signal by its
 text in another state than the point its source sent.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>signalId</code></td>
@@ -6248,6 +6299,13 @@ check for this request.</td>
     <td><code>String!</code></td>
     <td>Short prefix for identification (e.g. sk_live_abc1).</td>
   </tr><tr>
+    <td><code>scopes</code></td>
+    <td><code>[String!]!</code></td>
+    <td>What this key may do, inside its owner's role. `full`: everything the
+owner may do. `read`: reads only; every mutation and upload is refused.
+A resource scope such as `feedback:read` opens one read that needs it.
+A scope never adds power the owner's role does not have.</td>
+  </tr><tr>
     <td><code>expiresAt</code></td>
     <td><code>DateTime</code></td>
     <td>Optional expiration date. Expired keys are rejected automatically.</td>
@@ -7612,6 +7670,18 @@ evidence first. Follows the Event's visibility. `horizonYears`
   </tr><tr>
     <td><code>updatedAt</code></td>
     <td><code>DateTime!</code></td>
+    <td>—</td>
+  </tr></tbody></table><h3 id="type-feedbackspage"><code>FeedbacksPage</code> <span class="type-badge">object</span></h3><p>One page of user feedback, newest first.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>items</code></td>
+    <td><code>[UserFeedback!]!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>totalCount</code></td>
+    <td><code>Int!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>hasMore</code></td>
+    <td><code>Boolean!</code></td>
     <td>—</td>
   </tr></tbody></table><h3 id="type-findorcreatelandmarkl4result"><code>FindOrCreateLandmarkL4Result</code> <span class="type-badge">object</span></h3><p>Outcome of findOrCreateLandmarkL4.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>locationId</code></td>
@@ -11222,7 +11292,19 @@ is 0 so the field is safe to chart without null-handling.</td>
   </tr><tr>
     <td><code>text</code></td>
     <td><code>String</code></td>
-    <td>Optional textual feedback.</td>
+    <td>Optional textual feedback. From the app's &quot;Issues&quot; form it holds the
+ticked reasons, then ` | `, then the comment, for example
+`not_relevant, inaccurate | Too vague`. The reasons are
+`not_relevant`, `already_known`, `wrong_area`, `wrong_severity`
+and `inaccurate`.</td>
+  </tr><tr>
+    <td><code>targetType</code></td>
+    <td><code>FeedbackTargetType</code></td>
+    <td>What the feedback is about. Null only for a row with no target.</td>
+  </tr><tr>
+    <td><code>targetId</code></td>
+    <td><code>String</code></td>
+    <td>The id of the event, signal or crisis the feedback is about.</td>
   </tr><tr>
     <td><code>createdAt</code></td>
     <td><code>DateTime!</code></td>

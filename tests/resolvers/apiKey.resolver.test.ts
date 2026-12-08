@@ -42,6 +42,41 @@ describe("Query.myApiKeys", () => {
 });
 
 describe("Mutation.createApiKey", () => {
+  it("creates a full key when no scopes are given", async () => {
+    const create = vi.fn().mockResolvedValue({ id: "k1" });
+    const ctx = buildContext({ id: "u1", role: "member" }, { count: vi.fn().mockResolvedValue(0), create });
+    await createApiKey(null, { input: { name: "CI" } }, ctx);
+    expect(create.mock.calls[0][0].data.scopes).toEqual(["full"]);
+  });
+
+  it("creates a read-only key for a member", async () => {
+    const create = vi.fn().mockResolvedValue({ id: "k1" });
+    const ctx = buildContext({ id: "u1", role: "member" }, { count: vi.fn().mockResolvedValue(0), create });
+    await createApiKey(null, { input: { name: "agent", scopes: ["read"] } }, ctx);
+    expect(create.mock.calls[0][0].data.scopes).toEqual(["read"]);
+  });
+
+  it("gives feedback:read to an admin's key, and refuses it on a member's before any query", async () => {
+    const create = vi.fn().mockResolvedValue({ id: "k1" });
+    const adminCtx = buildContext({ id: "a1", role: "admin" }, { count: vi.fn().mockResolvedValue(0), create });
+    await createApiKey(null, { input: { name: "agent", scopes: ["read", "feedback:read"] } }, adminCtx);
+    expect(create.mock.calls[0][0].data.scopes).toEqual(["read", "feedback:read"]);
+
+    const count = vi.fn();
+    const memberCtx = buildContext({ id: "u1", role: "member" }, { count, create: vi.fn() });
+    await expect(
+      createApiKey(null, { input: { name: "agent", scopes: ["read", "feedback:read"] } }, memberCtx),
+    ).rejects.toMatchObject({ extensions: { code: "FORBIDDEN" } });
+    expect(count).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown scope with BAD_USER_INPUT", async () => {
+    const ctx = buildContext({ id: "u1", role: "member" }, { count: vi.fn(), create: vi.fn() });
+    await expect(
+      createApiKey(null, { input: { name: "x", scopes: ["signals:write"] } }, ctx),
+    ).rejects.toMatchObject({ extensions: { code: "BAD_USER_INPUT" } });
+  });
+
   it("creates a key and returns the plaintext once", async () => {
     const created = { id: "k1", name: "CI" };
     const count = vi.fn().mockResolvedValue(3);

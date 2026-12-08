@@ -19,12 +19,19 @@ import {
 } from "./utils/representative-point-loader.js";
 import { enqueueTranslationDurable } from "./services/translation-queue.js";
 import { resolveSignalScope, type SignalScope } from "./utils/signal-access.js";
+import type { KeyScopes } from "./utils/api-key-scopes.js";
 
 export interface Context {
   prisma: PrismaClient;
   user: User | null;
   session: Session | null;
   authMethod: AuthMethod;
+  /**
+   * The scopes of the caller's API key (ADR-0027); `null` for a session. A key
+   * without `full` is refused on every mutation (resolvers/index.ts). A read
+   * that needs a resource scope checks it with `keyHasScope`.
+   */
+  keyScopes: KeyScopes;
   /**
    * The request came from clear-mvp's CLEAR Agent: it carried the `agent`
    * service user's key in `X-Clear-Agent-Key` on top of the user's session.
@@ -107,7 +114,7 @@ function readCookie(rawHeader: string | string[] | undefined, name: string): str
 export async function createContext(
   args: ExpressContextFunctionArgument,
 ): Promise<Context> {
-  const { user, session, authMethod, viaAgent } = await resolveRequestAuthOnce(args.req);
+  const { user, session, authMethod, keyScopes, viaAgent } = await resolveRequestAuthOnce(args.req);
 
   // Express normalises headers to lowercase string|string[]. Take the
   // first value if multi-valued — every reasonable client sends a
@@ -141,6 +148,7 @@ export async function createContext(
     user,
     session,
     authMethod,
+    keyScopes,
     signalScope,
     viaAgent,
     locale,

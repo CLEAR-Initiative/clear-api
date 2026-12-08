@@ -30,6 +30,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { env } from "../utils/env.js";
 import { resolveRequestAuthOnce, type ResolvedAuth } from "../utils/request-auth.js";
+import { keyCanWrite, READ_ONLY_KEY_MESSAGE } from "../utils/api-key-scopes.js";
 import { isApprovedRole } from "../utils/auth-guard.js";
 import {
   REST_UPLOAD_LIMITS,
@@ -92,6 +93,11 @@ async function authenticate(req: Request, res: Response, next: NextFunction): Pr
         : isApprovedRole(auth.user.role);
     if (!allowed) {
       res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    // A key without the `full` scope cannot write (ADR-0027).
+    if (!keyCanWrite(auth.keyScopes)) {
+      res.status(403).json({ error: READ_ONLY_KEY_MESSAGE });
       return;
     }
     res.locals.uploadAuth = auth;

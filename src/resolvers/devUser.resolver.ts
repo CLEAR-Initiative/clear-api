@@ -199,35 +199,51 @@ export const devUserResolvers = {
         });
       }
 
-      // Revoke every active key. Done as updateMany so concurrent rotations
-      // converge instead of racing.
-      await context.prisma.apiKeys.updateMany({
-        where: { userId: user.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-
-      // Cap remains enforced — if the user already has 10 revoked keys
-      // we still mint, but if they somehow have 10 active ones (shouldn't
-      // happen since we just revoked) the cap check protects us.
-      const activeCount = await context.prisma.apiKeys.count({
-        where: { userId: user.id, revokedAt: null },
-      });
-      if (activeCount >= MAX_ACTIVE_KEYS_PER_USER) {
-        throw new GraphQLError(
-          "Maximum active API keys per user reached after rotation",
-          { extensions: { code: "INTERNAL_SERVER_ERROR" } },
-        );
-      }
-
+      // One rotation per user at a time. The lock on the user's row keeps the
+      // scope lookup, the revocation and the new key together: without it, a
+      // second rotation could run between the first one's revocation and its
+      // new key, find no active key, and mint a full key in place of a
+      // read-only one (ADR-0027).
       const { plaintextKey, prefix, keyHash } = generateApiKey();
-      await context.prisma.apiKeys.create({
-        data: {
-          userId: user.id,
-          name: "Rotated dev key",
-          prefix,
-          keyHash,
-          expiresAt: null,
-        },
+      await context.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "user" WHERE id = ${user.id} FOR UPDATE`;
+
+        // The new key keeps the scopes of the newest key it replaces, so a
+        // rotation never turns a read-only key into a full one.
+        const replaced = await tx.apiKeys.findFirst({
+          where: { userId: user.id, revokedAt: null },
+          orderBy: { createdAt: "desc" },
+          select: { scopes: true },
+        });
+
+        await tx.apiKeys.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+
+        // Cap remains enforced — if the user already has 10 revoked keys
+        // we still mint, but if they somehow have 10 active ones (shouldn't
+        // happen since we just revoked) the cap check protects us.
+        const activeCount = await tx.apiKeys.count({
+          where: { userId: user.id, revokedAt: null },
+        });
+        if (activeCount >= MAX_ACTIVE_KEYS_PER_USER) {
+          throw new GraphQLError(
+            "Maximum active API keys per user reached after rotation",
+            { extensions: { code: "INTERNAL_SERVER_ERROR" } },
+          );
+        }
+
+        await tx.apiKeys.create({
+          data: {
+            userId: user.id,
+            name: "Rotated dev key",
+            prefix,
+            keyHash,
+            ...(replaced ? { scopes: replaced.scopes } : {}),
+            expiresAt: null,
+          },
+        });
       });
 
       // Best-effort rotation email. Reuses the welcome template — the

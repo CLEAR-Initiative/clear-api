@@ -15,7 +15,7 @@
 import { describe, it, expect } from "vitest";
 import { makeExecutableSchema } from "@graphql-tools/schema";
 import { typeDefs } from "../../src/schema/index.js";
-import { resolvers } from "../../src/resolvers/index.js";
+import { resolvers, resolverModules } from "../../src/resolvers/index.js";
 
 /** Mutations that record a person's decision, with the type they record. */
 const DECISIONS: Record<string, string> = {
@@ -104,8 +104,10 @@ const schema = makeExecutableSchema({ typeDefs, resolvers });
 const mutationNames = Object.keys(schema.getMutationType()!.getFields());
 const domainMutations = mutationNames.filter((n) => DOMAIN.test(n));
 
+// `resolverModules`, not `resolvers`: the read-only key guard (ADR-0027) wraps
+// each Mutation field in `resolvers`, which hides the source this test reads.
 const resolverFor = (name: string): unknown => {
-  for (const r of resolvers) {
+  for (const r of resolverModules) {
     const fn = (r as { Mutation?: Record<string, unknown> }).Mutation?.[name];
     if (fn) return fn;
   }

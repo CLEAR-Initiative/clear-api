@@ -464,6 +464,7 @@ export function renderPortal({ userEmail, userRole }: PortalOptions): string {
           <tr>
             <th>Key</th>
             <th>Name</th>
+            <th>Access</th>
             <th>Status</th>
             <th>Last Used</th>
             <th class="actions-col">Actions</th>
@@ -637,9 +638,16 @@ print(data['me'])</code><button class="copy-btn" onclick="copyCode(this)">Copy</
           <label for="key-name">Name (required)</label>
           <input type="text" id="key-name" placeholder="my-app-prod" style="width:100%" autocomplete="off">
         </div>
-        <div class="form-group" style="margin-bottom:4px">
+        <div class="form-group" style="margin-bottom:12px">
           <label for="key-expires">Expires (optional)</label>
           <input type="date" id="key-expires" style="width:100%">
+        </div>
+        <div class="form-group" style="margin-bottom:4px">
+          <label for="key-access">Access</label>
+          <select id="key-access" class="field-select">
+            <option value="full">Full: everything your account can do</option>
+            <option value="read">Read-only: cannot create, change or delete</option>
+          </select>
         </div>
         <div id="create-error" class="error-text"></div>
         <div class="modal-actions">
@@ -806,6 +814,7 @@ print(data['me'])</code><button class="copy-btn" onclick="copyCode(this)">Copy</
       successView.classList.remove('key-copied');
       document.getElementById('key-name').value = '';
       document.getElementById('key-expires').value = '';
+      document.getElementById('key-access').value = 'full';
       document.getElementById('new-key-value').textContent = '';
       document.getElementById('new-key-value').removeAttribute('data-full-key');
       var copyLabel = document.querySelector('#copy-key-btn .btn-copy-key-label');
@@ -875,7 +884,7 @@ print(data['me'])</code><button class="copy-btn" onclick="copyCode(this)">Copy</
       empty.textContent = 'Loading...';
       table.style.display = 'none';
       try {
-        var data = await gql('query { myApiKeys { id name prefix expiresAt lastUsedAt revokedAt createdAt } }');
+        var data = await gql('query { myApiKeys { id name prefix scopes expiresAt lastUsedAt revokedAt createdAt } }');
         keysLoaded = true;
         renderKeyTable(data.myApiKeys);
       } catch (e) {
@@ -883,6 +892,16 @@ print(data['me'])</code><button class="copy-btn" onclick="copyCode(this)">Copy</
         empty.textContent = e.message;
         table.style.display = 'none';
       }
+    }
+
+    // What a key may do, from its scopes (ADR-0027). 'full' is a key with
+    // the whole of the owner's role; any other key is read-only, plus the
+    // resource scopes it names.
+    function keyAccessLabel(scopes) {
+      scopes = scopes || ['full'];
+      if (scopes.indexOf('full') !== -1) return 'Full';
+      var extra = scopes.filter(function(s) { return s !== 'read'; });
+      return extra.length ? 'Read-only + ' + extra.join(', ') : 'Read-only';
     }
 
     function renderKeyTable(keys) {
@@ -904,6 +923,7 @@ print(data['me'])</code><button class="copy-btn" onclick="copyCode(this)">Copy</
         return '<tr>'
           + '<td><code>' + k.prefix + '...</code></td>'
           + '<td>' + escapeHtmlJs(k.name) + '</td>'
+          + '<td>' + escapeHtmlJs(keyAccessLabel(k.scopes)) + '</td>'
           + '<td><span class="badge badge-' + status + '">' + status + '</span></td>'
           + '<td>' + lastUsed + '</td>'
           + '<td class="actions-col">' + (status === 'active'
@@ -925,6 +945,7 @@ print(data['me'])</code><button class="copy-btn" onclick="copyCode(this)">Copy</
       try {
         var input = { name: name };
         if (expiresInput.value) input.expiresAt = new Date(expiresInput.value).toISOString();
+        if (document.getElementById('key-access').value === 'read') input.scopes = ['read'];
         var data = await gql(
           'mutation CreateApiKey($input: CreateApiKeyInput!) { createApiKey(input: $input) { key apiKey { id name prefix createdAt } } }',
           { input: input }

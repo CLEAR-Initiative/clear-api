@@ -18,6 +18,16 @@ _Avoid_: waiting page, pending screen, onboarding wizard
 What a **Developer** tells us on the **Welcome page**: affiliation, links, and the kind of contribution they'd like to make. Shown to admins on pending sign-ups; the first submission is emailed to the maintainers.
 _Avoid_: user profile (the **Account** owns name and email)
 
+**Scope**:
+A string on an API key that names one thing the key may do. What a key may do is what its owner's role allows **and** what its scopes allow: a Scope removes power and never adds it. A session has no Scopes. `full` and `read` have no resource; a **Resource scope** has the form `resource:action` (`feedback:read`). A Resource scope that needs the `admin` role can sit only on a key of an `admin` account. See ADR-0027.
+_Avoid_: permission, grant (a grant opens a data source to an **API-only** user; it is not a Scope)
+
+**Full key**:
+An API key with the Scope `full`: the whole of its owner's role, as every key was before Scopes. The default for a new key, and what every key created before ADR-0027 holds.
+
+**Read-only key**:
+An API key without `full`. It holds `read`, and may hold Resource scopes. Every mutation and every REST write route refuses it with `FORBIDDEN` (`subCode: READ_ONLY_KEY`) before the resolver runs. The key for an agent or a dashboard.
+
 **API Docs**:
 The documentation surface at `/docs` — public to read, visually aligned with the **Developer Portal**.
 _Avoid_: documentation site, docs app (as a separate product)
