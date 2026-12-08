@@ -74,7 +74,7 @@ describe("/graphql gates", () => {
       body: JSON.stringify(body),
     });
 
-  function multipart(fileCount = 1) {
+  function multipart(fileCount = 1, headers: Record<string, string> = {}) {
     const form = new FormData();
     const map: Record<string, string[]> = {};
     for (let i = 0; i < fileCount; i++) map[String(i)] = [`variables.files.${i}`];
@@ -86,7 +86,7 @@ describe("/graphql gates", () => {
     for (let i = 0; i < fileCount; i++) {
       form.append(String(i), new Blob(["%PDF-1.4"], { type: "application/pdf" }), `${i}.pdf`);
     }
-    return fetch(url, { method: "POST", body: form });
+    return fetch(url, { method: "POST", body: form, headers });
   }
 
   /** Send only the request head; resolves only if the gate answers unread. */
@@ -150,6 +150,18 @@ describe("/graphql gates", () => {
       "Content-Length": String(15 * 1024 * 1024),
     });
     expect(status).toBe(403);
+  });
+
+  it("tells a read-only key why its upload was refused (subCode READ_ONLY_KEY)", async () => {
+    findApiKeyMock.mockResolvedValueOnce({
+      id: "k1", revokedAt: null, expiresAt: null, scopes: ["read"],
+      user: { id: "u1", role: "admin", isActive: true },
+    });
+    const res = await multipart(1, { Authorization: "Bearer sk_live_read_only_test_key" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN", subCode: "READ_ONLY_KEY" } }],
+    });
   });
 
   it("lets an approved member's upload through to Apollo", async () => {

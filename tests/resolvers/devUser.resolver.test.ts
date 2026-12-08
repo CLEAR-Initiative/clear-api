@@ -70,7 +70,20 @@ import type { Context } from "../../src/context.js";
 type User = { id: string; role: string } | null;
 type PrismaStub = Record<string, unknown>;
 
+/**
+ * `rotateDevUserApiKey` runs inside `$transaction`. A stub that does not
+ * bring its own gets one that runs the callback against the stub itself and
+ * records the row lock, so a test can check the order of the calls.
+ */
+function withTransaction(prisma: PrismaStub): PrismaStub {
+  if ("$transaction" in prisma) return prisma;
+  const stub: PrismaStub = { ...prisma, $queryRaw: vi.fn().mockResolvedValue([]) };
+  stub.$transaction = vi.fn(async (cb: (tx: PrismaStub) => unknown) => cb(stub));
+  return stub;
+}
+
 function buildContext(user: User, prisma: PrismaStub = {}): Context {
+  prisma = withTransaction(prisma);
   return {
     prisma: prisma as Context["prisma"],
     user: user as Context["user"],
@@ -394,6 +407,42 @@ describe("Mutation.rotateDevUserApiKey", () => {
       orderBy: { createdAt: "desc" },
     });
     expect(create.mock.calls[0][0].data.scopes).toEqual(["read"]);
+  });
+
+  it("locks the user's row before it reads the key it replaces", async () => {
+    const order: string[] = [];
+    const $queryRaw = vi.fn(async () => {
+      order.push("lock");
+      return [];
+    });
+    const tx = {
+      $queryRaw,
+      apiKeys: {
+        findFirst: vi.fn(async () => {
+          order.push("findFirst");
+          return { scopes: ["read"] };
+        }),
+        updateMany: vi.fn(async () => {
+          order.push("revoke");
+          return { count: 1 };
+        }),
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn(async () => {
+          order.push("create");
+          return { id: "k2" };
+        }),
+      },
+    };
+    const $transaction = vi.fn(async (cb: (t: typeof tx) => unknown) => cb(tx));
+    const ctx = buildContext(admin, {
+      user: { findUnique: vi.fn().mockResolvedValue(targetUser) },
+      $transaction,
+    });
+
+    await rotateDevUserApiKey(null, { userId: "u9" }, ctx);
+
+    expect($transaction).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["lock", "findFirst", "revoke", "create"]);
   });
 
   it("mints a default (full) key when there was no active key to replace", async () => {
