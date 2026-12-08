@@ -96,3 +96,16 @@ export function resolveNewKeyScopes(
 function badInput(message: string): GraphQLError {
   return new GraphQLError(message, { extensions: { code: "BAD_USER_INPUT" } });
 }
+
+/**
+ * Throw FORBIDDEN when the request's key does not hold `scope`.
+ *
+ * Call it after the role check: the role is the ceiling, and the scope only
+ * narrows it. A session and a full key pass.
+ */
+export function requireKeyScope(scopes: KeyScopes, scope: string): void {
+  if (keyHasScope(scopes, scope)) return;
+  throw new GraphQLError(`This API key needs the '${scope}' scope.`, {
+    extensions: { code: "FORBIDDEN", subCode: "MISSING_SCOPE", scope },
+  });
+}

@@ -94,3 +94,27 @@ describe("resolveNewKeyScopes", () => {
     expect(codeOf(() => resolveNewKeyScopes(["read", "feedback:read"], MEMBER))).toBe("FORBIDDEN");
   });
 });
+
+describe("requireKeyScope", () => {
+  it("passes a session, a full key and a key that holds the scope", async () => {
+    const { requireKeyScope } = await import("../../src/utils/api-key-scopes.js");
+    expect(() => requireKeyScope(null, "feedback:read")).not.toThrow();
+    expect(() => requireKeyScope(["full"], "feedback:read")).not.toThrow();
+    expect(() => requireKeyScope(["read", "feedback:read"], "feedback:read")).not.toThrow();
+  });
+
+  it("throws FORBIDDEN / MISSING_SCOPE and names the scope", async () => {
+    const { requireKeyScope } = await import("../../src/utils/api-key-scopes.js");
+    try {
+      requireKeyScope(["read"], "feedback:read");
+      expect.unreachable();
+    } catch (err) {
+      expect((err as GraphQLError).extensions).toMatchObject({
+        code: "FORBIDDEN",
+        subCode: "MISSING_SCOPE",
+        scope: "feedback:read",
+      });
+      expect((err as GraphQLError).message).toContain("feedback:read");
+    }
+  });
+});
