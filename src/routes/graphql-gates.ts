@@ -22,8 +22,16 @@ import { keyCanWrite, READ_ONLY_KEY_MESSAGE } from "../utils/api-key-scopes.js";
 import { graphqlCallerLimit, preAuthLimit, refuseGraphql } from "../utils/rate-limit.js";
 import { GRAPHQL_JSON_LIMITS, GRAPHQL_UPLOAD_LIMITS } from "../utils/upload-policy.js";
 
-function graphqlError(res: Response, status: number, code: string, message: string): void {
-  res.status(status).json({ errors: [{ message, extensions: { code } }] });
+function graphqlError(
+  res: Response,
+  status: number,
+  code: string,
+  message: string,
+  subCode?: string,
+): void {
+  res
+    .status(status)
+    .json({ errors: [{ message, extensions: { code, ...(subCode ? { subCode } : {}) } }] });
 }
 
 /** Step 3: only approved callers may send files. */
@@ -47,7 +55,7 @@ async function multipartGate(req: Request, res: Response, next: NextFunction): P
     // A file upload is always a write: refuse a key without the `full`
     // scope before a file is read (ADR-0027).
     if (!keyCanWrite(keyScopes)) {
-      graphqlError(res, 403, "FORBIDDEN", READ_ONLY_KEY_MESSAGE);
+      graphqlError(res, 403, "FORBIDDEN", READ_ONLY_KEY_MESSAGE, "READ_ONLY_KEY");
       return;
     }
     next();
