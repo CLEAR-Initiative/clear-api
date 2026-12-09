@@ -12,6 +12,9 @@ dist
 # Local Claude state (worktrees, settings) stays out; the project skill links in .claude/skills are tracked
 /.claude/*
 !/.claude/skills/
+# Team-wide agent hooks are tracked (CLEAR ADR 0003); settings.local.json stays out.
+!/.claude/settings.json
+!/.claude/hooks/
 .exponential/
 
 ven_agesex_structures_2026_CN_100m_R2025A_v1
