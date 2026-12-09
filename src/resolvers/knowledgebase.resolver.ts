@@ -355,8 +355,12 @@ interface KnowledgebaseChunkInput {
  *
  *  Coercing an invalid Date to `null` keeps the chunk (with no time range)
  *  instead of losing the entire report. A genuine `null` passes through. */
-function safeTimestamp(value: Date | null): Date | null {
-  if (value === null) return null;
+function safeTimestamp(value: Date | null | undefined): Date | null {
+  // `== null` catches both an explicit null and an omitted optional field
+  // (`timeRangeStart`/`timeRangeEnd` are nullable `DateTime`, so a caller may
+  // send neither — it then arrives as `undefined`, and `undefined.getTime()`
+  // would throw and fail the whole batch, the exact failure this guards).
+  if (value == null) return null;
   return Number.isNaN(value.getTime()) ? null : value;
 }
 
