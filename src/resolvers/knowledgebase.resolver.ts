@@ -333,8 +333,11 @@ interface KnowledgebaseChunkInput {
   embedding: number[];
   locationIds: string[];
   locationPcodes: string[];
-  timeRangeStart: Date | null;
-  timeRangeEnd: Date | null;
+  // Nullable, omittable `DateTime` in the schema — a caller may send neither,
+  // so at runtime these can be `undefined` as well as `null` (safeTimestamp
+  // coerces both to NULL).
+  timeRangeStart?: Date | null;
+  timeRangeEnd?: Date | null;
   eventTypes: string[];
   needSectors: string[];
   // Infographic capture: present only on figure-transcription chunks.
