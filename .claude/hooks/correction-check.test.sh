@@ -28,6 +28,16 @@ check none  "Ok implement this"
 check none  "Is there nothing left to do?"
 check none  ""
 
+# A long correction (pasted logs after it) must still match (pipefail + grep -q).
+long=$(python3 -I -c 'print("No, use the other file.\n" + "log line\n" * 50000)')
+check match "$long"
+
+# Without python3 the hook matches the raw JSON instead of skipping.
+nopy=$(mktemp -d); for b in bash cat grep; do ln -s "$(command -v $b)" "$nopy/$b"; done
+out=$(printf '{"prompt":"No, use bun run test"}' | PATH="$nopy" ./correction-check.sh)
+rm -rf "$nopy"
+[[ "$out" == *additionalContext* ]] || { echo "FAIL: no match without python3"; fail=1; }
+
 # Bad input must never fail the hook.
 out=$(printf 'not json' | ./correction-check.sh); rc=$?
 [ $rc -eq 0 ] && [ -z "$out" ] || { echo "FAIL: bad input"; fail=1; }
