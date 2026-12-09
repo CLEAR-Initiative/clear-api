@@ -342,6 +342,24 @@ interface KnowledgebaseChunkInput {
   figureKind?: string | null;
 }
 
+/** Guard a timestamp before it is bound to a `timestamp` column.
+ *
+ *  The `DateTime` scalar builds `new Date(value)` with no validity check
+ *  (`scalars.resolver.ts`), so an unparseable string — e.g. a malformed
+ *  `time_range` the pipeline extracted from an LLM — becomes an *Invalid Date*
+ *  (`NaN` time). Bound to a `timestamp` column, Prisma serialises that invalid
+ *  Date to the literal `"0NaN-NaN-NaN NaN:NaN:NaN"`, which Postgres rejects with
+ *  `22007 invalid input syntax for type timestamp`. Because the chunks are
+ *  written in ONE multi-row INSERT, that one bad value fails the *whole* batch —
+ *  every chunk of the report is dropped, not just the row with the bad date.
+ *
+ *  Coercing an invalid Date to `null` keeps the chunk (with no time range)
+ *  instead of losing the entire report. A genuine `null` passes through. */
+function safeTimestamp(value: Date | null): Date | null {
+  if (value === null) return null;
+  return Number.isNaN(value.getTime()) ? null : value;
+}
+
 interface UpsertKnowledgebaseArgs {
   reportId: string;
   reportTitle: string;
@@ -1339,8 +1357,8 @@ export const knowledgebaseResolvers = {
             vectorLiteral(chunk.embedding),
             chunk.locationIds,
             chunk.locationPcodes,
-            chunk.timeRangeStart,
-            chunk.timeRangeEnd,
+            safeTimestamp(chunk.timeRangeStart),
+            safeTimestamp(chunk.timeRangeEnd),
             chunk.eventTypes,
             chunk.needSectors,
             chunk.figureS3Key ?? null,
