@@ -333,13 +333,38 @@ interface KnowledgebaseChunkInput {
   embedding: number[];
   locationIds: string[];
   locationPcodes: string[];
-  timeRangeStart: Date | null;
-  timeRangeEnd: Date | null;
+  // Nullable, omittable `DateTime` in the schema — a caller may send neither,
+  // so at runtime these can be `undefined` as well as `null` (safeTimestamp
+  // coerces both to NULL).
+  timeRangeStart?: Date | null;
+  timeRangeEnd?: Date | null;
   eventTypes: string[];
   needSectors: string[];
   // Infographic capture: present only on figure-transcription chunks.
   figureS3Key?: string | null;
   figureKind?: string | null;
+}
+
+/** Guard a timestamp before it is bound to a `timestamp` column.
+ *
+ *  The `DateTime` scalar builds `new Date(value)` with no validity check
+ *  (`scalars.resolver.ts`), so an unparseable string — e.g. a malformed
+ *  `time_range` the pipeline extracted from an LLM — becomes an *Invalid Date*
+ *  (`NaN` time). Bound to a `timestamp` column, Prisma serialises that invalid
+ *  Date to the literal `"0NaN-NaN-NaN NaN:NaN:NaN"`, which Postgres rejects with
+ *  `22007 invalid input syntax for type timestamp`. Because the chunks are
+ *  written in ONE multi-row INSERT, that one bad value fails the *whole* batch —
+ *  every chunk of the report is dropped, not just the row with the bad date.
+ *
+ *  Coercing an invalid Date to `null` keeps the chunk (with no time range)
+ *  instead of losing the entire report. A genuine `null` passes through. */
+function safeTimestamp(value: Date | null | undefined): Date | null {
+  // `== null` catches both an explicit null and an omitted optional field
+  // (`timeRangeStart`/`timeRangeEnd` are nullable `DateTime`, so a caller may
+  // send neither — it then arrives as `undefined`, and `undefined.getTime()`
+  // would throw and fail the whole batch, the exact failure this guards).
+  if (value == null) return null;
+  return Number.isNaN(value.getTime()) ? null : value;
 }
 
 interface UpsertKnowledgebaseArgs {
@@ -1339,8 +1364,8 @@ export const knowledgebaseResolvers = {
             vectorLiteral(chunk.embedding),
             chunk.locationIds,
             chunk.locationPcodes,
-            chunk.timeRangeStart,
-            chunk.timeRangeEnd,
+            safeTimestamp(chunk.timeRangeStart),
+            safeTimestamp(chunk.timeRangeEnd),
             chunk.eventTypes,
             chunk.needSectors,
             chunk.figureS3Key ?? null,
