@@ -563,7 +563,17 @@ async function seed() {
     },
   });
 
-  console.log("Created 9 data sources + 1 manual source + 1 push feed");
+  await prisma.dataSources.create({
+    data: {
+      name: "iom-dtm-newsletter",
+      type: "email",
+      isActive: true,
+      infoUrl:
+        "https://iom.us4.list-manage.com/subscribe?u=08ea1fcd06d54dbae76c0aead&id=60e90a5a16",
+    },
+  });
+
+  console.log("Created 10 data sources + 1 manual source + 1 push feed");
 
   // ─── Signals (directly from data sources, with location links) ─────────────
   const now = new Date();
