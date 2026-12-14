@@ -35,6 +35,9 @@
  *   5. Enqueue classification (on create / media backfill) and
  *      transcription (voice media only).
  *   6. Respond with EMPTY TwiML.
+ *   7. AFTER responding: delete Twilio's copy — the only place a reporter's
+ *      real number sits beside what they reported (#1991). Durable retry in
+ *      services/hotline-transport-delete.ts.
  *
  * NO OUTBOUND (ubiquitous PRD constraint pending NRC sign-off): the
  * TwiML response is itself a reply channel — a <Message> element here
@@ -53,6 +56,8 @@ import {
 import { validateTwilioSignature } from "../services/twilio-signature.js";
 import { groundMediaKey } from "../services/ground-ingest.js";
 import { uploadBufferToS3 } from "../services/s3.js";
+import { deleteTwilioMessage } from "../services/twilio-message-delete.js";
+import { recordTransportDeleteOutcome } from "../services/hotline-transport-delete.js";
 
 const router = Router();
 
@@ -147,6 +152,44 @@ async function fetchAndStoreTwilioMedia(options: {
 }
 
 /**
+ * Never rethrows: a failed delete must not become a 5xx, which would ask Twilio
+ * to redeliver a message we have already stored. The failure goes on the row
+ * and services/hotline-transport-delete.ts retries it.
+ */
+export async function deleteTransportCopy(options: {
+  accountSid: string;
+  authToken: string;
+  messageSid: string;
+  groundMessageId: string;
+}): Promise<void> {
+  try {
+    await deleteTwilioMessage({
+      accountSid: options.accountSid,
+      authToken: options.authToken,
+      messageSid: options.messageSid,
+    });
+    await recordTransportDeleteOutcome({
+      prisma,
+      messageId: options.groundMessageId,
+      outcome: "deleted",
+    });
+  } catch (err) {
+    console.error(
+      `[hotline-webhook] could not delete Twilio's copy of message ${options.messageSid}; ` +
+        "left for the retry sweeper:",
+      err instanceof Error ? err.message : err,
+    );
+    await recordTransportDeleteOutcome({
+      prisma,
+      messageId: options.groundMessageId,
+      outcome: { error: err },
+    }).catch((writeErr: unknown) => {
+      console.error("[hotline-webhook] could not record the delete failure:", writeErr);
+    });
+  }
+}
+
+/**
  * Coerce the parsed body into the flat string map the signature scheme is
  * defined over. Express 5 leaves `req.body` UNDEFINED when no parser
  * matched the content type (a JSON or empty POST from a scanner), and
@@ -235,7 +278,7 @@ router.post("/", async (req: Request, res: Response) => {
     // Enrichment isn't enqueue-triggered — the ground_hotline_enrich
     // Dagster asset (clear-pipeline) polls classification-pending
     // messages on its own interval sensor.
-    await ingestHotlineMessage({
+    const ingested = await ingestHotlineMessage({
       db: prisma,
       source,
       message: {
@@ -254,8 +297,23 @@ router.post("/", async (req: Request, res: Response) => {
     });
 
     respondEmptyTwiml(res);
+
+    // After the response: the delete must not spend Twilio's ~15s budget nor
+    // be able to fail the request. A replay is deleted too — the redelivery is
+    // itself proof Twilio still holds a copy.
+    if (ingested.groundMessageId) {
+      await deleteTransportCopy({
+        accountSid: TWILIO_ACCOUNT_SID,
+        authToken: TWILIO_AUTH_TOKEN,
+        messageSid,
+        groundMessageId: ingested.groundMessageId,
+      });
+    }
   } catch (err) {
     console.error("[hotline-webhook] Failed:", err);
+    // The delete runs after the response, so the TwiML may already be on the
+    // wire; writing a status then throws ERR_HTTP_HEADERS_SENT.
+    if (res.headersSent) return;
     // 500 is NOT retried by Twilio unless the webhook URL carries the
     // `#rp=5xx` connection override or a Fallback URL is set (module
     // doc). With the override, the retry is safe: the MessageSid

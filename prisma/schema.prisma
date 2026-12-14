@@ -3020,6 +3020,16 @@ model groundMessages {
   transcribeFailedAt DateTime? @map("transcribe_failed_at")
   transcribeError    String?   @map("transcribe_error")
 
+  /// Hotline only (#1991): when Twilio's own copy of this message was
+  /// confirmed gone. NULL means the delete has not succeeded yet and the
+  /// sweeper will retry — but it stays NULL forever on group-export messages,
+  /// which have no transport copy, so the sweeper filters on the source kind.
+  transportDeletedAt   DateTime? @map("transport_deleted_at")
+  transportDeleteError String?   @map("transport_delete_error")
+  /// Null = never tried. The retry queue orders by it, nulls first, so rows
+  /// that keep failing cannot hold every batch slot.
+  transportDeleteAttemptedAt DateTime? @map("transport_delete_attempted_at")
+
   /// True when the export carried the "<This message was edited>" marker.
   isEdited Boolean @default(false) @map("is_edited")
 
@@ -3035,6 +3045,7 @@ model groundMessages {
   @@unique([groundSourceId, externalId])
   @@index([groundSourceId, sentAt])
   @@index([threadId])
+  @@index([transportDeletedAt, transportDeleteAttemptedAt, createdAt])
   @@map("ground_messages")
 }
 

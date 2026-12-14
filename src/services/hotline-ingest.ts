@@ -172,8 +172,13 @@ export function hotlineExternalId(transportId: string, messageId: string): strin
 }
 
 export type HotlineIngestResult =
-  /** Row already exists with its media (or had none): nothing to do. */
-  | { status: "duplicate" }
+  /** Row already exists with its media (or had none): nothing to store.
+   * `groundMessageId` is the stored row, so a caller can still act on an
+   * already-stored message — the hotline webhook deletes the transport's
+   * copy on a replay too (clear #1991), because a redelivery proves the
+   * transport still holds one. Null only when a concurrent retry won the
+   * unique-constraint race: the winner owns that message's follow-up. */
+  | { status: "duplicate"; groundMessageId: string | null }
   | {
       /** "created": new row + media stored. "media_backfilled": the row
        * existed from an earlier attempt whose media step failed; this
@@ -244,7 +249,7 @@ export async function ingestHotlineMessage(options: {
         hasAudio,
       };
     }
-    return { status: "duplicate" };
+    return { status: "duplicate", groundMessageId: existing.id };
   }
 
   const text = redactPhoneNumbers(message.text ?? "");
@@ -290,7 +295,7 @@ export async function ingestHotlineMessage(options: {
       "code" in err &&
       (err as { code: unknown }).code === "P2002"
     ) {
-      return { status: "duplicate" };
+      return { status: "duplicate", groundMessageId: null };
     }
     throw err;
   }
