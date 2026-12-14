@@ -25,6 +25,25 @@
  * its own copies. Marking such a row deleted would be a lie; writing an
  * error to it on every sweep would be noise.
  *
+ * NEVER BEFORE OUR OWN COPY IS COMPLETE. hotline-ingest persists the row
+ * BEFORE fetching media, so a failed fetch or S3 upload leaves a row with
+ * `mediaRefs` set and `mediaKeys` empty, waiting for a retry to backfill it.
+ * Deleting Twilio's message deletes its media too, so sweeping such a row
+ * would destroy the only remaining source of that attachment. The query
+ * therefore skips any row whose media has not landed, and counts them so a
+ * stuck attachment is visible rather than silent.
+ *
+ * NO ROW CAN STARVE ANOTHER. The batch is the oldest rows first, so a wall of
+ * rows this sweeper can never delete — a foreign id, a message Twilio keeps
+ * refusing — would otherwise fill every batch and leave a newer reporter's
+ * number at Twilio indefinitely. Two guards: a foreign id is marked once and
+ * then excluded, and the order puts never-attempted rows ahead of
+ * already-failed ones.
+ *
+ * ONE SWEEP AT A TIME. A full batch of deletes can outlast the interval, so
+ * the schedule skips a tick while a sweep is still running instead of
+ * stacking runs that select overlapping rows.
+ *
  * SINGLE REPLICA, like the webhook retry worker and the activity-log trim
  * worker. Two replicas would race to delete the same message; the loser gets
  * a 404, which `deleteTwilioMessage` already reports as success — so the
@@ -46,6 +65,12 @@ export const TRANSPORT_DELETE_GRACE_MS = 2 * 60 * 1000;
  * calls; the next sweep continues from the oldest still-undeleted row. */
 export const TRANSPORT_DELETE_BATCH = 50;
 
+/** Written to `transportDeleteError` on a hotline row whose externalId is not
+ * a Twilio SID, so it leaves the queue instead of filling a batch forever. Its
+ * own transport's adapter owns deleting its copies; the marker says why this
+ * sweeper passed it over, without claiming the copy is gone. */
+export const FOREIGN_ID_MARKER = "not a Twilio message id — another transport owns this copy";
+
 const INTERVAL_MS = 5 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 90_000;
 
@@ -55,8 +80,12 @@ export interface HotlineTransportDeleteResult {
   /** Rows whose delete failed again; the error is on the row. */
   failed: number;
   /** Hotline rows whose externalId is not a Twilio SID — another
-   * transport's, so not this sweeper's to delete. */
+   * transport's, so not this sweeper's to delete. Marked once, then excluded
+   * from later sweeps. */
   foreign: number;
+  /** Hotline rows held back because our own copy is incomplete (media
+   * pending). Not deleted, not failed — deliberately skipped. */
+  awaitingMedia: number;
 }
 
 /** The delete call, injected so tests need no network. */
@@ -87,22 +116,64 @@ export async function sweepHotlineTransportDeletes(options: {
     options.deleter ??
     ((messageSid) => deleteTwilioMessage({ accountSid, authToken, messageSid }));
 
+  const eligible = {
+    transportDeletedAt: null,
+    createdAt: { lt: cutoff },
+    source: { kind: "hotline" },
+    AND: [
+      // Our own copy must be complete first: mediaRefs set with mediaKeys
+      // empty is a row waiting for its media backfill. Written as a positive
+      // OR rather than a NOT so the Postgres NULL semantics are obvious.
+      { OR: [{ mediaRefs: { isEmpty: true } }, { mediaKeys: { isEmpty: false } }] },
+      // A foreign id is marked once and then skipped. The null branch is
+      // explicit because `not` on a nullable column is the kind of thing that
+      // silently drops NULL rows.
+      {
+        OR: [
+          { transportDeleteError: null },
+          { transportDeleteError: { not: FOREIGN_ID_MARKER } },
+        ],
+      },
+    ],
+  };
+
   const rows = await prisma.groundMessages.findMany({
+    where: eligible,
+    select: { id: true, externalId: true },
+    // Never-attempted rows first, so a backlog of failures cannot starve a
+    // message that arrived later and would delete cleanly.
+    orderBy: [{ transportDeleteError: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }],
+    take: options.limit ?? TRANSPORT_DELETE_BATCH,
+  });
+
+  const awaitingMedia = await prisma.groundMessages.count({
     where: {
       transportDeletedAt: null,
       createdAt: { lt: cutoff },
       source: { kind: "hotline" },
+      mediaKeys: { isEmpty: true },
+      mediaRefs: { isEmpty: false },
     },
-    select: { id: true, externalId: true },
-    orderBy: { createdAt: "asc" },
-    take: options.limit ?? TRANSPORT_DELETE_BATCH,
   });
 
-  const result: HotlineTransportDeleteResult = { deleted: 0, failed: 0, foreign: 0 };
+  const result: HotlineTransportDeleteResult = {
+    deleted: 0,
+    failed: 0,
+    foreign: 0,
+    awaitingMedia,
+  };
   for (const row of rows) {
     const messageSid = messageSidFromExternalId(row.externalId);
     if (!messageSid) {
       result.foreign += 1;
+      await prisma.groundMessages
+        .update({ where: { id: row.id }, data: { transportDeleteError: FOREIGN_ID_MARKER } })
+        .catch((writeErr: unknown) => {
+          console.error(
+            `[hotline-transport-delete] could not mark row ${row.id} as a foreign id:`,
+            writeErr,
+          );
+        });
       continue;
     }
     try {
@@ -162,10 +233,19 @@ export async function recordTransportDeleteOutcome(options: {
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let firstRun: ReturnType<typeof setTimeout> | null = null;
+/** A full batch of deletes can take longer than the interval, so a tick that
+ * lands on a running sweep is dropped rather than stacked: two concurrent
+ * sweeps select overlapping rows and send the same deletes twice. */
+let sweepInFlight = false;
 
 async function runOnce(prisma: PrismaClient, accountSid: string, authToken: string): Promise<void> {
+  if (sweepInFlight) {
+    console.warn("[hotline-transport-delete] previous sweep still running — skipping this tick");
+    return;
+  }
+  sweepInFlight = true;
   try {
-    const { deleted, failed, foreign } = await sweepHotlineTransportDeletes({
+    const { deleted, failed, foreign, awaitingMedia } = await sweepHotlineTransportDeletes({
       prisma,
       accountSid,
       authToken,
@@ -181,8 +261,18 @@ async function runOnce(prisma: PrismaClient, accountSid: string, authToken: stri
           "their transport's own adapter owns deleting them",
       );
     }
+    if (awaitingMedia > 0) {
+      // Held back on purpose: deleting Twilio's copy would destroy the only
+      // remaining source of an attachment our own retry has not stored yet.
+      console.warn(
+        `[hotline-transport-delete] ${awaitingMedia} hotline message(s) still have media ` +
+          "pending — their Twilio copy is kept until the attachment is stored",
+      );
+    }
   } catch (err) {
     console.error("[hotline-transport-delete] sweep failed:", err);
+  } finally {
+    sweepInFlight = false;
   }
 }
 
@@ -209,8 +299,10 @@ export function startHotlineTransportDeleteWorker(
   return true;
 }
 
-/** Stop the schedule (tests, graceful shutdown). */
+/** Stop the schedule (tests, graceful shutdown). Clears the in-flight guard so
+ * a restarted worker is not blocked by a sweep that was cut short. */
 export function stopHotlineTransportDeleteWorker(): void {
+  sweepInFlight = false;
   if (firstRun !== null) {
     clearTimeout(firstRun);
     firstRun = null;

@@ -13,6 +13,7 @@ import type { PrismaClient } from "../../src/generated/prisma/client.js";
 import {
   sweepHotlineTransportDeletes,
   recordTransportDeleteOutcome,
+  FOREIGN_ID_MARKER,
   TRANSPORT_DELETE_GRACE_MS,
 } from "../../src/services/hotline-transport-delete.js";
 
@@ -29,7 +30,7 @@ interface StubRow {
 
 /** Prisma stub that records the where-clause it was asked for, so the tests
  * can assert WHICH rows the sweeper claims as well as what it does to them. */
-function prismaStub(rows: StubRow[]) {
+function prismaStub(rows: StubRow[], awaitingMediaCount = 0) {
   const updates: Array<{ id: string; data: Record<string, unknown> }> = [];
   let lastFindArgs: Record<string, unknown> | null = null;
   const prisma = {
@@ -38,6 +39,7 @@ function prismaStub(rows: StubRow[]) {
         lastFindArgs = args;
         return rows;
       },
+      count: async () => awaitingMediaCount,
       update: async ({
         where,
         data,
@@ -88,7 +90,6 @@ describe("sweepHotlineTransportDeletes", () => {
         createdAt: { lt: new Date(NOW.getTime() - TRANSPORT_DELETE_GRACE_MS) },
         source: { kind: "hotline" },
       },
-      orderBy: { createdAt: "asc" },
     });
   });
 
@@ -107,7 +108,7 @@ describe("sweepHotlineTransportDeletes", () => {
     });
 
     expect(deleter).toHaveBeenCalledWith(SID_A);
-    expect(result).toEqual({ deleted: 1, failed: 0, foreign: 0 });
+    expect(result).toEqual({ deleted: 1, failed: 0, foreign: 0, awaitingMedia: 0 });
     expect(updates).toHaveLength(1);
     expect(updates[0]!.id).toBe("gm_1");
     expect(updates[0]!.data.transportDeletedAt).toBeInstanceOf(Date);
@@ -130,7 +131,7 @@ describe("sweepHotlineTransportDeletes", () => {
       deleter,
     });
 
-    expect(result).toEqual({ deleted: 0, failed: 1, foreign: 0 });
+    expect(result).toEqual({ deleted: 0, failed: 1, foreign: 0, awaitingMedia: 0 });
     expect(updates).toHaveLength(1);
     expect(updates[0]!.data.transportDeleteError).toContain("HTTP 500");
     expect(updates[0]!.data).not.toHaveProperty("transportDeletedAt");
@@ -154,7 +155,7 @@ describe("sweepHotlineTransportDeletes", () => {
       deleter,
     });
 
-    expect(result).toEqual({ deleted: 1, failed: 1, foreign: 0 });
+    expect(result).toEqual({ deleted: 1, failed: 1, foreign: 0, awaitingMedia: 0 });
     expect(updates.map((u) => u.id)).toEqual(["gm_bad", "gm_good"]);
   });
 
@@ -172,9 +173,12 @@ describe("sweepHotlineTransportDeletes", () => {
       deleter,
     });
 
-    expect(result).toEqual({ deleted: 0, failed: 0, foreign: 1 });
+    expect(result).toEqual({ deleted: 0, failed: 0, foreign: 1, awaitingMedia: 0 });
     expect(deleter).not.toHaveBeenCalled();
-    expect(updates).toHaveLength(0);
+    // Marked, not deleted: it leaves the queue without claiming the copy is gone.
+    expect(updates).toEqual([
+      { id: "gm_meta", data: { transportDeleteError: FOREIGN_ID_MARKER } },
+    ]);
   });
 
   it("treats an already-absent copy as done", async () => {
@@ -190,8 +194,72 @@ describe("sweepHotlineTransportDeletes", () => {
       deleter: async () => ({ status: "already_absent" }) as const,
     });
 
-    expect(result).toEqual({ deleted: 1, failed: 0, foreign: 0 });
+    expect(result).toEqual({ deleted: 1, failed: 0, foreign: 0, awaitingMedia: 0 });
     expect(updates[0]!.data.transportDeletedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe("sweepHotlineTransportDeletes — what it refuses to delete", () => {
+  it("never claims a row whose own media has not landed yet", async () => {
+    const { prisma, findArgs } = prismaStub([]);
+    await sweepHotlineTransportDeletes({
+      prisma,
+      accountSid: ACCOUNT_SID,
+      authToken: AUTH_TOKEN,
+      now: NOW,
+    });
+
+    const and = (findArgs()?.where as { AND: Array<Record<string, unknown>> }).AND;
+    // hotline-ingest persists the row before fetching media, so mediaRefs set
+    // with mediaKeys empty is a pending backfill. Deleting Twilio's message
+    // deletes its media, which would be the only copy left.
+    expect(and[0]).toEqual({
+      OR: [{ mediaRefs: { isEmpty: true } }, { mediaKeys: { isEmpty: false } }],
+    });
+  });
+
+  it("reports how many rows it held back for pending media", async () => {
+    const { prisma } = prismaStub([], 3);
+    const result = await sweepHotlineTransportDeletes({
+      prisma,
+      accountSid: ACCOUNT_SID,
+      authToken: AUTH_TOKEN,
+      now: NOW,
+    });
+    expect(result.awaitingMedia).toBe(3);
+  });
+
+  it("excludes rows already marked as a foreign id, so they cannot fill every batch", async () => {
+    const { prisma, findArgs } = prismaStub([]);
+    await sweepHotlineTransportDeletes({
+      prisma,
+      accountSid: ACCOUNT_SID,
+      authToken: AUTH_TOKEN,
+      now: NOW,
+    });
+
+    const and = (findArgs()?.where as { AND: Array<Record<string, unknown>> }).AND;
+    expect(and[1]).toEqual({
+      OR: [
+        { transportDeleteError: null },
+        { transportDeleteError: { not: FOREIGN_ID_MARKER } },
+      ],
+    });
+  });
+
+  it("puts never-attempted rows first, so failures cannot starve a later message", async () => {
+    const { prisma, findArgs } = prismaStub([]);
+    await sweepHotlineTransportDeletes({
+      prisma,
+      accountSid: ACCOUNT_SID,
+      authToken: AUTH_TOKEN,
+      now: NOW,
+    });
+
+    expect(findArgs()?.orderBy).toEqual([
+      { transportDeleteError: { sort: "asc", nulls: "first" } },
+      { createdAt: "asc" },
+    ]);
   });
 });
 
