@@ -1,46 +1,23 @@
 /**
- * One-off: delete the hotline messages Twilio is still holding from before
- * the webhook started deleting them (Exponential ticket #1991, DoD "existing
- * messages at Twilio for the hotline number are deleted once").
+ * One-off: delete the hotline messages Twilio held before the webhook started
+ * deleting them (#1991).
  *
- * WHAT IT DELETES. Every message Twilio has whose `To` is the hotline
- * number — the inbound side of the conversation, which is what carries a
- * reporter's real phone number next to what they reported. Deleting a
- * Message also deletes its Media (Twilio, October 2020), so this is one
- * DELETE per message.
+ * It walks TWILIO's list, not ours, because Twilio may hold messages we never
+ * stored — one that arrived while the webhook was down, or before the ground
+ * source was registered. A sweep driven by our rows would leave exactly the
+ * copies nobody has reviewed.
  *
- * WHY IT WALKS TWILIO, NOT OUR DATABASE. Twilio may hold messages we never
- * stored — a submission that arrived while the webhook was down, or before
- * the ground source was registered, is at Twilio and not in Postgres. A
- * sweep driven by our rows would leave exactly the copies nobody has ever
- * reviewed. So the list comes from Twilio and our rows are only updated when
- * one happens to match (by `externalId`), which keeps the sweeper's marker
- * honest.
- *
- * SAFETY. Dry-run by default: it prints what it would delete and changes
- * nothing. `--apply` is required to delete, and deletion at Twilio is NOT
- * reversible. The hotline number must be passed explicitly — there is no
- * default, so a mistyped environment cannot wipe the wrong account's
- * history.
- *
- * TWO THINGS IT REFUSES TO TOUCH, for the same reason the sweeper does:
- *
- *   - A message newer than the sweeper's grace period. Twilio lists what
- *     arrived seconds ago as readily as what arrived in August, and a message
- *     still being ingested has a webhook fetching its media right now —
- *     deleting it mid-flight takes the attachment with it.
- *   - A message we HAVE stored but whose media has not landed
- *     (`mediaRefs` set, `mediaKeys` empty). hotline-ingest persists the row
- *     before fetching media so a retry can backfill it; deleting Twilio's copy
- *     destroys what that retry needs. These are reported, not skipped in
- *     silence — a stuck attachment wants a person, not a sweep.
+ * Deletion at Twilio is NOT reversible, hence dry-run by default and an
+ * explicit hotline number with no default. It refuses a message newer than the
+ * sweeper's grace period (its webhook may be fetching media right now) and one
+ * whose stored row is still owed its media.
  *
  * Usage:
  *   bun run scripts/delete-twilio-hotline-history.ts +14155238886
  *   bun run scripts/delete-twilio-hotline-history.ts +14155238886 --apply
  *
- * Needs TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in the environment, and
- * DATABASE_URL only to mark the rows it matches.
+ * Needs TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN; DATABASE_URL only to mark
+ * the rows it matches.
  */
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma.js";
@@ -48,8 +25,7 @@ import { deleteTwilioMessage } from "../src/services/twilio-message-delete.js";
 import { hotlineExternalId } from "../src/services/hotline-ingest.js";
 import { TRANSPORT_DELETE_GRACE_MS } from "../src/services/hotline-transport-delete.js";
 
-/** Host only: Twilio's `next_page_uri` is an absolute PATH including the
- * API version, so the version must not be in the base as well. */
+/** Host only: `next_page_uri` is an absolute path including the API version. */
 const TWILIO_HOST = "https://api.twilio.com";
 const PAGE_SIZE = 200;
 
@@ -77,8 +53,6 @@ interface TwilioListPage {
   next_page_uri?: string | null;
 }
 
-/** One page of inbound messages to the hotline number. Twilio pages with
- * `next_page_uri`, a path relative to api.twilio.com. */
 async function listPage(pageUri: string): Promise<TwilioListPage> {
   const response = await fetch(`${TWILIO_HOST}${pageUri}`, {
     headers: { Authorization: `Basic ${credentials}`, Accept: "application/json" },
@@ -90,10 +64,8 @@ async function listPage(pageUri: string): Promise<TwilioListPage> {
   return (await response.json()) as TwilioListPage;
 }
 
-/** The credentials and the number arrive as parameters, not as closure
- * reads: `process.env` is `string | undefined`, and the guards above narrow
- * only at the top level, so taking them here keeps the types honest instead
- * of interpolating a possible `undefined` into a Twilio path. */
+/** Parameters, not closure reads: the guards above narrow only at the top
+ * level, so a closure read would be `string | undefined`. */
 async function main(options: {
   accountSid: string;
   authToken: string;
@@ -125,7 +97,6 @@ async function main(options: {
       if (!sid) continue;
       seen += 1;
 
-      // Still arriving: its webhook may be fetching the media right now.
       const sentAt = message.date_sent ? new Date(message.date_sent) : null;
       if (sentAt && !Number.isNaN(sentAt.getTime()) && sentAt > cutoff) {
         tooRecent += 1;
@@ -133,7 +104,6 @@ async function main(options: {
         continue;
       }
 
-      // Stored, but its attachment is not ours yet.
       const awaitingMedia = await prisma.groundMessages.findFirst({
         where: {
           externalId: hotlineExternalId(hotlineNumber, sid),
@@ -158,8 +128,7 @@ async function main(options: {
       try {
         await deleteTwilioMessage({ accountSid, authToken, messageSid: sid });
         deleted += 1;
-        // Keep our marker honest for any row we happen to hold. updateMany,
-        // not update: most of these have no row at all.
+        // updateMany: most of these have no row at all.
         const { count } = await prisma.groundMessages.updateMany({
           where: { externalId: hotlineExternalId(hotlineNumber, sid) },
           data: { transportDeletedAt: new Date(), transportDeleteError: null },

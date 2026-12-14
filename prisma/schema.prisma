@@ -3020,21 +3020,14 @@ model groundMessages {
   transcribeFailedAt DateTime? @map("transcribe_failed_at")
   transcribeError    String?   @map("transcribe_error")
 
-  /// Hotline only (clear #1991). When the transport's own copy of this
-  /// message was confirmed deleted — Twilio keeps the sender's real phone
-  /// number next to the text and media until we delete it through its API,
-  /// so this is the record that its copy is gone. NULL on a hotline message
-  /// means the delete has not succeeded yet and the sweeper
-  /// (services/hotline-transport-delete.ts) will try again; it stays NULL
-  /// forever on group-export messages, which have no transport copy, so the
-  /// sweeper filters on the source's kind. `transportDeleteError` is the
-  /// last failure, truncated and phone-redacted like the drain markers
-  /// above.
+  /// Hotline only (#1991): when Twilio's own copy of this message was
+  /// confirmed gone. NULL means the delete has not succeeded yet and the
+  /// sweeper will retry — but it stays NULL forever on group-export messages,
+  /// which have no transport copy, so the sweeper filters on the source kind.
   transportDeletedAt   DateTime? @map("transport_deleted_at")
   transportDeleteError String?   @map("transport_delete_error")
-  /// When the sweeper last tried this row. Null = never tried. The retry
-  /// queue orders by it, nulls first, so a wall of rows that keep failing
-  /// cannot hold every batch slot and stop later rows being retried at all.
+  /// Null = never tried. The retry queue orders by it, nulls first, so rows
+  /// that keep failing cannot hold every batch slot.
   transportDeleteAttemptedAt DateTime? @map("transport_delete_attempted_at")
 
   /// True when the export carried the "<This message was edited>" marker.

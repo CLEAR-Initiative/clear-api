@@ -1,11 +1,4 @@
-/**
- * Unit tests for deleting Twilio's copy of a hotline message (clear #1991).
- *
- * Hermetic: `fetch` is injected, so nothing leaves the process. The two
- * properties that matter for the privacy guarantee are covered explicitly —
- * 404 counts as "the copy is gone", and no error text ever carries the
- * reporter's phone number.
- */
+/** Tests for the Twilio delete (#1991). Hermetic: `fetch` is injected. */
 
 import { describe, it, expect, vi } from "vitest";
 import {
@@ -74,10 +67,8 @@ describe("deleteTwilioMessage", () => {
       fetchImpl: fetchReturning(503),
     }).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
 
-    // Exact, not a "does not contain a phone number" pattern: a SID is hex
-    // and carries long digit runs of its own, so a loose pattern would both
-    // false-positive here and miss a handle appended later. Pinning the whole
-    // string is what actually forbids a third field.
+    // Exact, not a "contains no phone number" pattern: a SID carries long digit
+    // runs of its own, so a loose pattern false-positives and misses a handle.
     expect(error).toBe(`Twilio delete failed for message ${MESSAGE_SID}: HTTP 503`);
     expect(error).not.toContain(ACCOUNT_SID);
     expect(error).not.toContain(AUTH_TOKEN);

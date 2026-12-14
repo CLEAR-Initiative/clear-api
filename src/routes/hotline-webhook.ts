@@ -35,11 +35,9 @@
  *   5. Enqueue classification (on create / media backfill) and
  *      transcription (voice media only).
  *   6. Respond with EMPTY TwiML.
- *   7. AFTER responding: delete Twilio's own copy of the message, which is
- *      the only place a reporter's real phone number sits next to what they
- *      reported (clear #1991). Best-effort here and durable in
- *      services/hotline-transport-delete.ts, which retries whatever this
- *      attempt failed to delete.
+ *   7. AFTER responding: delete Twilio's copy — the only place a reporter's
+ *      real number sits beside what they reported (#1991). Durable retry in
+ *      services/hotline-transport-delete.ts.
  *
  * NO OUTBOUND (ubiquitous PRD constraint pending NRC sign-off): the
  * TwiML response is itself a reply channel — a <Message> element here
@@ -154,20 +152,9 @@ async function fetchAndStoreTwilioMedia(options: {
 }
 
 /**
- * Delete Twilio's copy of a stored message and record the outcome on the row
- * (clear #1991). Twilio holds the reporter's real phone number next to the
- * text and media until this call; one DELETE removes the message and, by
- * cascade, its media (see services/twilio-message-delete.ts).
- *
- * BEST-EFFORT BY DESIGN. It runs AFTER the webhook has answered, and it
- * never rethrows: a failed delete must not turn into a 5xx, because that
- * asks Twilio to redeliver a message we have already stored. The failure
- * goes on the row and the sweeper
- * (services/hotline-transport-delete.ts) retries it, which is what makes the
- * deletion durable rather than merely attempted.
- *
- * `messageSid` only — the reporter's handle is never passed in, so it cannot
- * reach a log line from here.
+ * Never rethrows: a failed delete must not become a 5xx, which would ask Twilio
+ * to redeliver a message we have already stored. The failure goes on the row
+ * and services/hotline-transport-delete.ts retries it.
  */
 export async function deleteTransportCopy(options: {
   accountSid: string;
@@ -311,11 +298,9 @@ router.post("/", async (req: Request, res: Response) => {
 
     respondEmptyTwiml(res);
 
-    // Twilio's copy goes AFTER the response: the message and its media are
-    // in Postgres and S3 by now, and the delete must not spend any of
-    // Twilio's ~15s webhook budget nor be able to fail the request
-    // (clear #1991). A replayed delivery ("duplicate") is deleted too — the
-    // redelivery is itself proof Twilio still holds a copy.
+    // After the response: the delete must not spend Twilio's ~15s budget nor
+    // be able to fail the request. A replay is deleted too — the redelivery is
+    // itself proof Twilio still holds a copy.
     if (ingested.groundMessageId) {
       await deleteTransportCopy({
         accountSid: TWILIO_ACCOUNT_SID,
@@ -326,10 +311,8 @@ router.post("/", async (req: Request, res: Response) => {
     }
   } catch (err) {
     console.error("[hotline-webhook] Failed:", err);
-    // The transport delete runs after the response (clear #1991), so by the
-    // time anything here throws the empty TwiML may already be on the wire.
-    // Writing a status then would throw ERR_HTTP_HEADERS_SENT on top of the
-    // real error and tell Twilio nothing it has not already been told.
+    // The delete runs after the response, so the TwiML may already be on the
+    // wire; writing a status then throws ERR_HTTP_HEADERS_SENT.
     if (res.headersSent) return;
     // 500 is NOT retried by Twilio unless the webhook URL carries the
     // `#rp=5xx` connection override or a Fallback URL is set (module

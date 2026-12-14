@@ -1,12 +1,4 @@
-/**
- * Unit tests for the hotline transport-delete sweeper (clear #1991) — the
- * durable half of "delete Twilio's copy of each message". The webhook's
- * inline attempt is best-effort; everything that makes the deletion
- * guaranteed rather than attempted is asserted here.
- *
- * Hermetic: a structural Prisma stub and an injected deleter, no network and
- * no database.
- */
+/** Sweeper tests (#1991). Hermetic: structural Prisma stub, injected deleter. */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { PrismaClient } from "../../src/generated/prisma/client.js";
@@ -28,8 +20,7 @@ interface StubRow {
   externalId: string;
 }
 
-/** Prisma stub that records the where-clause it was asked for, so the tests
- * can assert WHICH rows the sweeper claims as well as what it does to them. */
+/** Records the where-clause, so the tests can assert WHICH rows it claims. */
 function prismaStub(rows: StubRow[], awaitingMediaCount = 0) {
   const updates: Array<{ id: string; data: Record<string, unknown> }> = [];
   let lastFindArgs: Record<string, unknown> | null = null;
@@ -211,9 +202,6 @@ describe("sweepHotlineTransportDeletes — what it refuses to delete", () => {
     });
 
     const and = (findArgs()?.where as { AND: Array<Record<string, unknown>> }).AND;
-    // hotline-ingest persists the row before fetching media, so mediaRefs set
-    // with mediaKeys empty is a pending backfill. Deleting Twilio's message
-    // deletes its media, which would be the only copy left.
     expect(and[0]).toEqual({
       OR: [{ mediaRefs: { isEmpty: true } }, { mediaKeys: { isEmpty: false } }],
     });
@@ -257,8 +245,6 @@ describe("sweepHotlineTransportDeletes — what it refuses to delete", () => {
       now: NOW,
     });
 
-    // Never-attempted first, then least-recently-tried. Ordering by createdAt
-    // alone would let the oldest 50 failures occupy every sweep forever.
     expect(findArgs()?.orderBy).toEqual([
       { transportDeleteAttemptedAt: { sort: "asc", nulls: "first" } },
       { createdAt: "asc" },

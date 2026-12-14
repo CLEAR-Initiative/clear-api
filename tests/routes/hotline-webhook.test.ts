@@ -50,8 +50,6 @@ const { envStub, prismaStub, uploadBufferToS3Mock } = vi.hoisted(() => {
         if (hit) hit.message.mediaKeys = data.mediaKeys;
         return hit?.message;
       },
-      // The transport-delete marker (clear #1991) is written with updateMany
-      // so a row deleted since ingest is a no-op rather than a P2025.
       updateMany: async ({ data }: { data: Record<string, unknown> }) => {
         prismaStub.__transportDeleteWrites.push({ ...data });
         return { count: 1 };
