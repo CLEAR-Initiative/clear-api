@@ -8,9 +8,11 @@
  * copies nobody has reviewed.
  *
  * Deletion at Twilio is NOT reversible, hence dry-run by default and an
- * explicit hotline number with no default. It refuses a message newer than the
- * sweeper's grace period (its webhook may be fetching media right now) and one
- * whose stored row is still owed its media.
+ * explicit hotline number with no default. It refuses three kinds of message:
+ * one newer than the sweeper's grace period or with no readable send date (its
+ * webhook may be fetching media right now), one whose stored row is still owed
+ * its media, and one we never stored at all — for that last kind Twilio holds
+ * the only copy of the report, so it needs `--include-unstored`.
  *
  * Usage:
  *   bun run scripts/delete-twilio-hotline-history.ts +14155238886
@@ -31,10 +33,12 @@ const PAGE_SIZE = 200;
 
 const hotlineNumber = process.argv[2];
 const apply = process.argv.includes("--apply");
+const includeUnstored = process.argv.includes("--include-unstored");
 
 if (!hotlineNumber || !/^\+\d{6,15}$/.test(hotlineNumber)) {
   console.error(
-    "usage: bun run scripts/delete-twilio-hotline-history.ts <+E164 hotline number> [--apply]",
+    "usage: bun run scripts/delete-twilio-hotline-history.ts <+E164 hotline number> " +
+      "[--apply] [--include-unstored]",
   );
   process.exit(1);
 }
@@ -80,8 +84,9 @@ async function main(options: {
   let deleted = 0;
   let failed = 0;
   let marked = 0;
-  let tooRecent = 0;
+  let notDatable = 0;
   let mediaPending = 0;
+  let notStored = 0;
   const cutoff = new Date(Date.now() - TRANSPORT_DELETE_GRACE_MS);
 
   console.log(
@@ -97,28 +102,37 @@ async function main(options: {
       if (!sid) continue;
       seen += 1;
 
+      // Fail closed: `date_sent` is nullable for inbound messages, and an
+      // unknown date cannot be shown to be outside the ingest window.
       const sentAt = message.date_sent ? new Date(message.date_sent) : null;
-      if (sentAt && !Number.isNaN(sentAt.getTime()) && sentAt > cutoff) {
-        tooRecent += 1;
-        console.log(`  skipping ${sid}: sent ${message.date_sent}, still inside the ingest window`);
+      if (!sentAt || Number.isNaN(sentAt.getTime()) || sentAt > cutoff) {
+        notDatable += 1;
+        console.log(
+          `  skipping ${sid}: send date ${message.date_sent ?? "unknown"} is inside the ingest ` +
+            "window or unreadable",
+        );
         continue;
       }
 
-      const awaitingMedia = await prisma.groundMessages.findFirst({
-        where: {
-          externalId: hotlineExternalId(hotlineNumber, sid),
-          mediaKeys: { isEmpty: true },
-          mediaRefs: { isEmpty: false },
-        },
-        select: { id: true },
+      const row = await prisma.groundMessages.findFirst({
+        where: { externalId: hotlineExternalId(hotlineNumber, sid) },
+        select: { id: true, mediaKeys: true, mediaRefs: true },
       });
-      if (awaitingMedia) {
+      if (row && row.mediaRefs.length > 0 && row.mediaKeys.length === 0) {
         mediaPending += 1;
         console.log(
-          `  skipping ${sid}: our row ${awaitingMedia.id} is still waiting for its media — ` +
-            "deleting Twilio's copy would destroy the attachment",
+          `  skipping ${sid}: row ${row.id} is still owed its media — deleting Twilio's copy ` +
+            "would destroy the attachment",
         );
         continue;
+      }
+      if (!row) {
+        notStored += 1;
+        if (!includeUnstored) {
+          console.log(`  skipping ${sid}: NOT STORED — Twilio holds the only copy of this report`);
+          continue;
+        }
+        console.log(`  ${sid}: NOT STORED, deleting anyway (--include-unstored)`);
       }
 
       if (!apply) {
@@ -142,17 +156,24 @@ async function main(options: {
     pageUri = page.next_page_uri ?? null;
   }
 
-  const held =
-    tooRecent > 0 || mediaPending > 0
-      ? ` Held back: ${tooRecent} too recent, ${mediaPending} awaiting media.`
-      : "";
+  const skipped = notDatable + mediaPending + (includeUnstored ? 0 : notStored);
+  const held = skipped
+    ? ` Held back: ${notDatable} too recent or undated, ${mediaPending} awaiting media` +
+      `, ${includeUnstored ? 0 : notStored} not stored.`
+    : "";
   console.log(
     apply
       ? `Done: ${seen} message(s) at Twilio, ${deleted} deleted, ${failed} failed, ` +
           `${marked} local row(s) marked.${held}`
-      : `Done: ${seen} message(s) at Twilio, ${seen - tooRecent - mediaPending} would be ` +
-          `deleted. Re-run with --apply.${held}`,
+      : `Done: ${seen} message(s) at Twilio, ${seen - skipped} would be deleted. ` +
+          `Re-run with --apply.${held}`,
   );
+  if (notStored > 0 && !includeUnstored) {
+    console.log(
+      `  ${notStored} message(s) are at Twilio with no row here. Twilio holds the only copy of ` +
+        "those reports; pass --include-unstored to delete them too.",
+    );
+  }
   if (failed > 0) process.exitCode = 1;
 }
 
