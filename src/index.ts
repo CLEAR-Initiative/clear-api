@@ -40,6 +40,7 @@ import { startWebhookRetryWorker } from "./services/webhook/worker.js";
 import { startActivityLogTrimWorker } from "./services/activity-log/trim-worker.js";
 import { startCrmSyncWorker } from "./services/crm-sync.js";
 import { startInboxDigestWorker } from "./services/inbox-digest/worker.js";
+import { startHotlineTransportDeleteWorker } from "./services/hotline-transport-delete.js";
 import { matrixConfigFromEnv } from "./services/webhook/matrix.js";
 
 const app = express();
@@ -167,6 +168,12 @@ httpServer.listen(env.PORT, () => {
   // alerts use. Off when the Matrix env is not set.
   if (startInboxDigestWorker(prisma, matrixConfigFromEnv(env), env.FRONTEND_URL)) {
     console.log("[inbox-digest] scheduled daily at 07:00 UTC");
+  }
+  // Retry deleting Twilio's copy of a hotline message when the webhook's
+  // inline delete failed (clear #1991). Off without Twilio credentials —
+  // an environment with no hotline has nothing to sweep.
+  if (startHotlineTransportDeleteWorker(prisma, env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN)) {
+    console.log("[hotline-transport-delete] scheduled every 5 minutes");
   }
 });
 

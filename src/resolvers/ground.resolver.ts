@@ -44,6 +44,7 @@ import {
   extractUncertaintyMarker,
   redactPhoneNumbers,
 } from "../services/whatsapp-export.js";
+import { failureErrorText } from "../services/ground-failure-text.js";
 import { enqueueTranslation } from "../services/translation-queue.js";
 import { isTargetLocale } from "../utils/locales.js";
 
@@ -73,21 +74,6 @@ const GROUND_CLASSIFICATIONS = new Set([
 /** A clear-pipeline ground drain that can give up on a message
  * (GraphQL enum GroundPipelineStage). */
 type GroundPipelineStage = "ENRICH" | "TRANSCRIBE";
-
-/** Stored failure text cap. Exception text can be arbitrarily long (an
- * HTTP body, a stack) and only needs to tell a reviewer why it failed. */
-const FAILURE_ERROR_MAX_CHARS = 500;
-
-/** Exception text can echo message content (a transcript, a rejected
- * input), so it gets the same phone redaction as `text` — no phone number
- * is ever stored. Redacted before truncation so a cut can't leave a
- * partial number the pattern no longer matches. */
-function failureErrorText(error: string): string {
-  const redacted = redactPhoneNumbers(error);
-  return redacted.length > FAILURE_ERROR_MAX_CHARS
-    ? `${redacted.slice(0, FAILURE_ERROR_MAX_CHARS - 1)}…`
-    : redacted;
-}
 
 const GROUND_LIFECYCLE_STATES = new Set([
   "reported",

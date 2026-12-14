@@ -15,6 +15,10 @@ import type { Server } from "node:http";
 const HOTLINE_NUMBER = "+14155238886";
 const WEBHOOK_URL = "https://clear.example.org/api/webhooks/twilio/whatsapp";
 const AUTH_TOKEN = "test-auth-token";
+/** Twilio SID shape ("SM"/"MM" + 32 hex) — services/twilio-message-delete.ts
+ * refuses anything else, so the fixture has to be the real shape for the
+ * transport-delete path (clear #1991) to run as it does in production. */
+const MESSAGE_SID = "SM0123456789abcdef0123456789abcdef";
 
 const { envStub, prismaStub, uploadBufferToS3Mock } = vi.hoisted(() => {
   const envStub: Record<string, string | undefined> = {};
@@ -28,6 +32,7 @@ const { envStub, prismaStub, uploadBufferToS3Mock } = vi.hoisted(() => {
   const prismaStub = {
     __source: null as Record<string, unknown> | null,
     __threads: [] as Array<{ title: string; message: Record<string, unknown> }>,
+    __transportDeleteWrites: [] as Array<Record<string, unknown>>,
     __createThread: createThread,
     groundSources: {
       findFirst: async ({ where }: { where: { transportId: string } }) =>
@@ -44,6 +49,12 @@ const { envStub, prismaStub, uploadBufferToS3Mock } = vi.hoisted(() => {
         const hit = prismaStub.__threads[0];
         if (hit) hit.message.mediaKeys = data.mediaKeys;
         return hit?.message;
+      },
+      // The transport-delete marker (clear #1991) is written with updateMany
+      // so a row deleted since ingest is a no-op rather than a P2025.
+      updateMany: async ({ data }: { data: Record<string, unknown> }) => {
+        prismaStub.__transportDeleteWrites.push({ ...data });
+        return { count: 1 };
       },
     },
     groundThreads: { create: createThread },
@@ -74,7 +85,7 @@ const ACTIVE_HOTLINE = {
 
 function baseParams(extra: Record<string, string> = {}): Record<string, string> {
   return {
-    MessageSid: "SM001",
+    MessageSid: MESSAGE_SID,
     From: "whatsapp:+249111222333",
     To: `whatsapp:${HOTLINE_NUMBER}`,
     Body: "Attack on the village this morning",
@@ -129,31 +140,60 @@ describe("POST /api/webhooks/twilio/whatsapp", () => {
     envStub.HOTLINE_PSEUDONYM_SECRET = "test-secret-at-least-16-chars";
     prismaStub.__source = { ...ACTIVE_HOTLINE };
     prismaStub.__threads.length = 0;
+    prismaStub.__transportDeleteWrites.length = 0;
     uploadBufferToS3Mock.mockReset();
     uploadBufferToS3Mock.mockImplementation(async (_buf: Buffer, key: string) => key);
     prismaStub.groundThreads.create = prismaStub.__createThread;
     vi.unstubAllGlobals();
+    // Default for every test: local requests pass through, the transport
+    // delete is answered 204, any other outbound call throws. Without this a
+    // text-only message would send a real DELETE to api.twilio.com.
+    stubFetch({});
   });
 
-  /** Stub the global fetch for Twilio media URLs only — the stub also
-   * intercepts the test's own request to the local server, so those are
-   * routed to the real implementation. */
-  function stubMediaFetch(
-    handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-  ) {
+  /** True for the transport-delete call (clear #1991): DELETE on a Message
+   * resource. Answered 204 by default so no test reaches the real API. */
+  function isTransportDelete(input: RequestInfo | URL, init?: RequestInit): boolean {
+    return (
+      init?.method === "DELETE" &&
+      /api\.twilio\.com\/2010-04-01\/Accounts\/[^/]+\/Messages\/[^/]+\.json$/.test(String(input))
+    );
+  }
+
+  /** Stub the global fetch. The test's own requests to the local server go to
+   * the real implementation; the transport delete is answered 204 unless the
+   * test says otherwise; `handler` serves media; anything else THROWS, so an
+   * unexpected outbound call fails the test instead of leaving the process. */
+  function stubFetch(options: {
+    media?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    transportDelete?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  }) {
     const realFetch = globalThis.fetch;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).startsWith("http://127.0.0.1")) return realFetch(input, init);
-      return handler(input, init);
+      if (isTransportDelete(input, init)) {
+        return options.transportDelete
+          ? options.transportDelete(input, init)
+          : new Response(null, { status: 204 });
+      }
+      if (options.media) return options.media(input, init);
+      throw new Error(`unexpected outbound fetch in test: ${String(input)}`);
     });
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   }
 
+  /** Back-compat shim for the media tests written before the delete existed. */
+  function stubMediaFetch(
+    handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+  ) {
+    return stubFetch({ media: handler });
+  }
+
   const VOICE_PARAMS = {
     Body: "",
     NumMedia: "1",
-    MediaUrl0: "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM001/Media/ME1",
+    MediaUrl0: `https://api.twilio.com/2010-04-01/Accounts/AC/Messages/${MESSAGE_SID}/Media/ME1`,
     MediaContentType0: "audio/ogg",
   };
 
@@ -214,7 +254,7 @@ describe("POST /api/webhooks/twilio/whatsapp", () => {
     expect(await res.text()).toBe(EMPTY_TWIML);
     expect(prismaStub.__threads).toHaveLength(0);
     expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining("gate rejected message SM001"),
+      expect.stringContaining(`gate rejected message ${MESSAGE_SID}`),
     );
     warnSpy.mockRestore();
   });
@@ -334,5 +374,69 @@ describe("POST /api/webhooks/twilio/whatsapp", () => {
     expect(res.status).toBe(500);
     expect(prismaStub.__threads).toHaveLength(0);
     errorSpy.mockRestore();
+  });
+
+  // ── Transport deletion (clear #1991) ───────────────────────────────────
+
+  it("deletes Twilio's copy once the message is stored, and marks the row", async () => {
+    const fetchMock = stubFetch({});
+
+    const res = await post(baseParams());
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(EMPTY_TWIML);
+
+    const deleteCall = fetchMock.mock.calls.find(([input, init]) =>
+      isTransportDelete(input, init),
+    );
+    expect(deleteCall).toBeDefined();
+    expect(String(deleteCall?.[0])).toContain(`/Messages/${MESSAGE_SID}.json`);
+    expect((deleteCall?.[1]?.headers as Record<string, string>).Authorization).toMatch(/^Basic /);
+    expect(prismaStub.__transportDeleteWrites).toEqual([
+      { transportDeletedAt: expect.any(Date), transportDeleteError: null },
+    ]);
+  });
+
+  it("deletes only after the row exists — a failed persist sends no delete", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchMock = stubFetch({});
+    prismaStub.groundThreads.create = async () => {
+      throw new Error("db down");
+    };
+
+    const res = await post(baseParams());
+    expect(res.status).toBe(500);
+    expect(fetchMock.mock.calls.some(([input, init]) => isTransportDelete(input, init))).toBe(false);
+    errorSpy.mockRestore();
+  });
+
+  it("still answers 200 when the delete fails, and records it for the sweeper", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    stubFetch({ transportDelete: async () => new Response(null, { status: 500 }) });
+
+    const res = await post(baseParams());
+    // The report is stored; a 5xx here would ask Twilio to redeliver it.
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(EMPTY_TWIML);
+    expect(prismaStub.__threads).toHaveLength(1);
+
+    expect(prismaStub.__transportDeleteWrites).toHaveLength(1);
+    const write = prismaStub.__transportDeleteWrites[0]!;
+    expect(write.transportDeleteError).toContain("HTTP 500");
+    expect(write).not.toHaveProperty("transportDeletedAt");
+    errorSpy.mockRestore();
+  });
+
+  it("deletes on a replayed delivery too — a redelivery proves Twilio still holds a copy", async () => {
+    const fetchMock = stubFetch({});
+    await post(baseParams());
+    const firstDeletes = fetchMock.mock.calls.filter(([i, n]) => isTransportDelete(i, n)).length;
+
+    const res = await post(baseParams());
+    expect(res.status).toBe(200);
+    // One row, two deletes: the second message was already stored.
+    expect(prismaStub.__threads).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([i, n]) => isTransportDelete(i, n)).length).toBe(
+      firstDeletes + 1,
+    );
   });
 });

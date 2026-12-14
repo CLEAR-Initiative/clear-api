@@ -195,6 +195,17 @@ describe("ingestHotlineMessage", () => {
     expect(storeMediaMock).toHaveBeenCalledTimes(1);
   });
 
+  it("returns the stored row id on a duplicate, so the caller can still delete the transport's copy", async () => {
+    const { db } = makeDb(ACTIVE_HOTLINE);
+    const created = await ingest(db, textMessage());
+    expect(created.status).toBe("created");
+    const replay = await ingest(db, textMessage());
+    expect(replay).toEqual({
+      status: "duplicate",
+      groundMessageId: created.status === "created" ? created.groundMessageId : null,
+    });
+  });
+
   it("treats a concurrent-writer unique violation as a duplicate", async () => {
     const { db } = makeDb(ACTIVE_HOTLINE);
     db.groundThreads.create = async () => {
