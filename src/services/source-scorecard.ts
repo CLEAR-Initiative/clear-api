@@ -64,6 +64,8 @@ export interface ScorecardDayCountRow {
 export interface ScorecardStatsRow {
   source: string;
   lastPublishedAt: Date | null;
+  /** The latest `collectedAt` of an ingested Signal received in the range, up to `measuredAt`. */
+  lastCollectedAt: Date | null;
   lagMedianSeconds: number | null;
   lagP90Seconds: number | null;
   /** Signals received in the range whose `publishedAt` is after their `collectedAt`. */
@@ -99,6 +101,10 @@ export interface SourceScorecardRow {
   onScheduleDays: number | null;
   lastPublishedAt: Date | null;
   freshnessSeconds: number | null;
+  /** The latest `collectedAt` of an ingested Signal received in the range, up to `measuredAt`; null when none. */
+  lastCollectedAt: Date | null;
+  /** Seconds from `lastCollectedAt` to `measuredAt`; null when none in the range. */
+  silenceSeconds: number | null;
   ingestLagMedianSeconds: number | null;
   ingestLagP90Seconds: number | null;
   negativeLagSignals: number;
@@ -201,6 +207,7 @@ export function summariseSourceScorecard(
     }
     const stats = statsBySource.get(source);
     const lastPublishedAt = stats?.lastPublishedAt ? new Date(stats.lastPublishedAt) : null;
+    const lastCollectedAt = stats?.lastCollectedAt ? new Date(stats.lastCollectedAt) : null;
     const status: SourceScorecardStatus =
       lastPublishedAt == null
         ? "NEVER_SEEN"
@@ -224,6 +231,8 @@ export function summariseSourceScorecard(
       onScheduleDays: cadenceDays == null ? null : (healthBySource.get(source)?.onScheduleDays ?? 0),
       lastPublishedAt,
       freshnessSeconds: lastPublishedAt == null ? null : Math.max(0, (measuredAt.getTime() - lastPublishedAt.getTime()) / 1000),
+      lastCollectedAt,
+      silenceSeconds: lastCollectedAt == null ? null : Math.max(0, (measuredAt.getTime() - lastCollectedAt.getTime()) / 1000),
       ingestLagMedianSeconds: stats?.lagMedianSeconds == null ? null : Number(stats.lagMedianSeconds),
       ingestLagP90Seconds: stats?.lagP90Seconds == null ? null : Number(stats.lagP90Seconds),
       negativeLagSignals: Number(stats?.negativeLagSignals ?? 0),
@@ -292,6 +301,7 @@ export async function fetchScorecardStats(
         percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM s."collected_at" - s."published_at"))::float8 AS "lagMedianSeconds",
         percentile_cont(0.9) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM s."collected_at" - s."published_at"))::float8 AS "lagP90Seconds",
         COUNT(*) FILTER (WHERE s."published_at" > s."collected_at")::int AS "negativeLagSignals",
+        MAX(s."collected_at") FILTER (WHERE s."collected_at" <= ${measuredAt}) AS "lastCollectedAt",
         COUNT(*) FILTER (WHERE s."status" = 'PROCESSED' AND s."relevance" IS NOT NULL)::int AS "scoredSignals",
         COUNT(*) FILTER (WHERE s."status" = 'PROCESSED' AND s."relevance" >= ${relevanceThreshold}::float8)::int AS "relevantSignals"
       FROM "signals" s
@@ -300,7 +310,7 @@ export async function fetchScorecardStats(
         AND ${ingestedSignal("s")}
       GROUP BY 1
     )
-    SELECT ds."name" AS "source", latest."published_at" AS "lastPublishedAt",
+    SELECT ds."name" AS "source", latest."published_at" AS "lastPublishedAt", lag."lastCollectedAt",
       lag."lagMedianSeconds", lag."lagP90Seconds", COALESCE(lag."negativeLagSignals", 0)::int AS "negativeLagSignals",
       COALESCE(lag."scoredSignals", 0)::int AS "scoredSignals", COALESCE(lag."relevantSignals", 0)::int AS "relevantSignals"
     FROM "data_sources" ds

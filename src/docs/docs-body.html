@@ -10480,6 +10480,14 @@ first, in expected-list order, then the others by name.</td>
     <td><code>Float</code></td>
     <td>Seconds from `lastPublishedAt` to `measuredAt`; null when never seen.</td>
   </tr><tr>
+    <td><code>lastCollectedAt</code></td>
+    <td><code>DateTime</code></td>
+    <td>The latest `collectedAt` (the instant CLEAR received it) of an ingested Signal received in the range, up to `measuredAt`; null when none in the range.</td>
+  </tr><tr>
+    <td><code>silenceSeconds</code></td>
+    <td><code>Float</code></td>
+    <td>Seconds from `lastCollectedAt` to `measuredAt`: how long the source has sent nothing. Null when nothing was received in the range.</td>
+  </tr><tr>
     <td><code>ingestLagMedianSeconds</code></td>
     <td><code>Float</code></td>
     <td>Median of `collectedAt` minus `publishedAt`, in seconds, over the Signals received in the range; null when none.</td>
