@@ -3032,6 +3032,10 @@ model groundMessages {
   /// above.
   transportDeletedAt   DateTime? @map("transport_deleted_at")
   transportDeleteError String?   @map("transport_delete_error")
+  /// When the sweeper last tried this row. Null = never tried. The retry
+  /// queue orders by it, nulls first, so a wall of rows that keep failing
+  /// cannot hold every batch slot and stop later rows being retried at all.
+  transportDeleteAttemptedAt DateTime? @map("transport_delete_attempted_at")
 
   /// True when the export carried the "<This message was edited>" marker.
   isEdited Boolean @default(false) @map("is_edited")
@@ -3048,7 +3052,7 @@ model groundMessages {
   @@unique([groundSourceId, externalId])
   @@index([groundSourceId, sentAt])
   @@index([threadId])
-  @@index([transportDeletedAt, createdAt])
+  @@index([transportDeletedAt, transportDeleteAttemptedAt, createdAt])
   @@map("ground_messages")
 }
 

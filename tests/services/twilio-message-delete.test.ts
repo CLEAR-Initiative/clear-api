@@ -83,6 +83,18 @@ describe("deleteTwilioMessage", () => {
     expect(error).not.toContain(AUTH_TOKEN);
   });
 
+  it("accepts an uppercase-hex SID — Twilio documents [0-9a-fA-F]", async () => {
+    const upper = "MM0123456789ABCDEF0123456789ABCDEF";
+    const result = await deleteTwilioMessage({
+      accountSid: ACCOUNT_SID,
+      authToken: AUTH_TOKEN,
+      messageSid: upper,
+      fetchImpl: fetchReturning(204),
+    });
+    expect(result).toEqual({ status: "deleted" });
+    expect(messageSidFromExternalId(`whatsapp:+14155238886:${upper}`)).toBe(upper);
+  });
+
   it("refuses a malformed MessageSid instead of building a path from it", async () => {
     const fetchImpl = fetchReturning(204);
     await expect(

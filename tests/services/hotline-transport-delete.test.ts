@@ -176,9 +176,10 @@ describe("sweepHotlineTransportDeletes", () => {
     expect(result).toEqual({ deleted: 0, failed: 0, foreign: 1, awaitingMedia: 0 });
     expect(deleter).not.toHaveBeenCalled();
     // Marked, not deleted: it leaves the queue without claiming the copy is gone.
-    expect(updates).toEqual([
-      { id: "gm_meta", data: { transportDeleteError: FOREIGN_ID_MARKER } },
-    ]);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.id).toBe("gm_meta");
+    expect(updates[0]!.data.transportDeleteError).toBe(FOREIGN_ID_MARKER);
+    expect(updates[0]!.data).not.toHaveProperty("transportDeletedAt");
   });
 
   it("treats an already-absent copy as done", async () => {
@@ -247,7 +248,7 @@ describe("sweepHotlineTransportDeletes — what it refuses to delete", () => {
     });
   });
 
-  it("puts never-attempted rows first, so failures cannot starve a later message", async () => {
+  it("rotates by last attempt, so rows that keep failing cannot hold every batch slot", async () => {
     const { prisma, findArgs } = prismaStub([]);
     await sweepHotlineTransportDeletes({
       prisma,
@@ -256,11 +257,38 @@ describe("sweepHotlineTransportDeletes — what it refuses to delete", () => {
       now: NOW,
     });
 
+    // Never-attempted first, then least-recently-tried. Ordering by createdAt
+    // alone would let the oldest 50 failures occupy every sweep forever.
     expect(findArgs()?.orderBy).toEqual([
-      { transportDeleteError: { sort: "asc", nulls: "first" } },
+      { transportDeleteAttemptedAt: { sort: "asc", nulls: "first" } },
       { createdAt: "asc" },
     ]);
   });
+
+  it("stamps the attempt time whatever the outcome, so the rotation can order by it", async () => {
+    const { prisma, updates } = prismaStub([
+      { id: "gm_ok", externalId: `whatsapp:+14155238886:${SID_A}` },
+      { id: "gm_bad", externalId: `whatsapp:+14155238886:${SID_B}` },
+      { id: "gm_meta", externalId: "whatsapp:+14155238886:wamid.HBgLMjQ5OTEyMzQ1Ng" },
+    ]);
+
+    await sweepHotlineTransportDeletes({
+      prisma,
+      accountSid: ACCOUNT_SID,
+      authToken: AUTH_TOKEN,
+      now: NOW,
+      deleter: async (sid: string) => {
+        if (sid === SID_B) throw new Error("HTTP 500");
+        return { status: "deleted" } as const;
+      },
+    });
+
+    expect(updates).toHaveLength(3);
+    for (const update of updates) {
+      expect(update.data.transportDeleteAttemptedAt).toBeInstanceOf(Date);
+    }
+  });
+
 });
 
 describe("recordTransportDeleteOutcome", () => {

@@ -23,6 +23,18 @@
  * default, so a mistyped environment cannot wipe the wrong account's
  * history.
  *
+ * TWO THINGS IT REFUSES TO TOUCH, for the same reason the sweeper does:
+ *
+ *   - A message newer than the sweeper's grace period. Twilio lists what
+ *     arrived seconds ago as readily as what arrived in August, and a message
+ *     still being ingested has a webhook fetching its media right now —
+ *     deleting it mid-flight takes the attachment with it.
+ *   - A message we HAVE stored but whose media has not landed
+ *     (`mediaRefs` set, `mediaKeys` empty). hotline-ingest persists the row
+ *     before fetching media so a retry can backfill it; deleting Twilio's copy
+ *     destroys what that retry needs. These are reported, not skipped in
+ *     silence — a stuck attachment wants a person, not a sweep.
+ *
  * Usage:
  *   bun run scripts/delete-twilio-hotline-history.ts +14155238886
  *   bun run scripts/delete-twilio-hotline-history.ts +14155238886 --apply
@@ -34,6 +46,7 @@ import "dotenv/config";
 import { prisma } from "../src/lib/prisma.js";
 import { deleteTwilioMessage } from "../src/services/twilio-message-delete.js";
 import { hotlineExternalId } from "../src/services/hotline-ingest.js";
+import { TRANSPORT_DELETE_GRACE_MS } from "../src/services/hotline-transport-delete.js";
 
 /** Host only: Twilio's `next_page_uri` is an absolute PATH including the
  * API version, so the version must not be in the base as well. */
@@ -95,6 +108,9 @@ async function main(options: {
   let deleted = 0;
   let failed = 0;
   let marked = 0;
+  let tooRecent = 0;
+  let mediaPending = 0;
+  const cutoff = new Date(Date.now() - TRANSPORT_DELETE_GRACE_MS);
 
   console.log(
     apply
@@ -108,6 +124,33 @@ async function main(options: {
       const sid = message.sid;
       if (!sid) continue;
       seen += 1;
+
+      // Still arriving: its webhook may be fetching the media right now.
+      const sentAt = message.date_sent ? new Date(message.date_sent) : null;
+      if (sentAt && !Number.isNaN(sentAt.getTime()) && sentAt > cutoff) {
+        tooRecent += 1;
+        console.log(`  skipping ${sid}: sent ${message.date_sent}, still inside the ingest window`);
+        continue;
+      }
+
+      // Stored, but its attachment is not ours yet.
+      const awaitingMedia = await prisma.groundMessages.findFirst({
+        where: {
+          externalId: hotlineExternalId(hotlineNumber, sid),
+          mediaKeys: { isEmpty: true },
+          mediaRefs: { isEmpty: false },
+        },
+        select: { id: true },
+      });
+      if (awaitingMedia) {
+        mediaPending += 1;
+        console.log(
+          `  skipping ${sid}: our row ${awaitingMedia.id} is still waiting for its media — ` +
+            "deleting Twilio's copy would destroy the attachment",
+        );
+        continue;
+      }
+
       if (!apply) {
         console.log(`  would delete ${sid} (sent ${message.date_sent ?? "unknown"})`);
         continue;
@@ -130,10 +173,16 @@ async function main(options: {
     pageUri = page.next_page_uri ?? null;
   }
 
+  const held =
+    tooRecent > 0 || mediaPending > 0
+      ? ` Held back: ${tooRecent} too recent, ${mediaPending} awaiting media.`
+      : "";
   console.log(
     apply
-      ? `Done: ${seen} message(s) at Twilio, ${deleted} deleted, ${failed} failed, ${marked} local row(s) marked.`
-      : `Done: ${seen} message(s) at Twilio would be deleted. Re-run with --apply.`,
+      ? `Done: ${seen} message(s) at Twilio, ${deleted} deleted, ${failed} failed, ` +
+          `${marked} local row(s) marked.${held}`
+      : `Done: ${seen} message(s) at Twilio, ${seen - tooRecent - mediaPending} would be ` +
+          `deleted. Re-run with --apply.${held}`,
   );
   if (failed > 0) process.exitCode = 1;
 }

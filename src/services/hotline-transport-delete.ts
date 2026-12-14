@@ -33,12 +33,13 @@
  * therefore skips any row whose media has not landed, and counts them so a
  * stuck attachment is visible rather than silent.
  *
- * NO ROW CAN STARVE ANOTHER. The batch is the oldest rows first, so a wall of
- * rows this sweeper can never delete — a foreign id, a message Twilio keeps
- * refusing — would otherwise fill every batch and leave a newer reporter's
- * number at Twilio indefinitely. Two guards: a foreign id is marked once and
- * then excluded, and the order puts never-attempted rows ahead of
- * already-failed ones.
+ * NO ROW CAN STARVE ANOTHER. The batch is bounded, so a wall of rows this
+ * sweeper cannot delete — a foreign id, a message Twilio keeps refusing —
+ * would otherwise fill every batch and leave a newer reporter's number at
+ * Twilio indefinitely. Three guards: a foreign id is marked once and then
+ * excluded; the order puts never-attempted rows first; and among rows that
+ * have been tried, the least-recently-tried goes first, so 51 failing rows
+ * rotate through the batch instead of the same 50 holding it forever.
  *
  * ONE SWEEP AT A TIME. A full batch of deletes can outlast the interval, so
  * the schedule skips a tick while a sweep is still running instead of
@@ -140,9 +141,13 @@ export async function sweepHotlineTransportDeletes(options: {
   const rows = await prisma.groundMessages.findMany({
     where: eligible,
     select: { id: true, externalId: true },
-    // Never-attempted rows first, so a backlog of failures cannot starve a
-    // message that arrived later and would delete cleanly.
-    orderBy: [{ transportDeleteError: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }],
+    // Never-attempted rows first (null attempt time), then the
+    // least-recently-tried, so a set of rows that keep failing rotates through
+    // the batch rather than occupying it. `createdAt` only breaks ties.
+    orderBy: [
+      { transportDeleteAttemptedAt: { sort: "asc", nulls: "first" } },
+      { createdAt: "asc" },
+    ],
     take: options.limit ?? TRANSPORT_DELETE_BATCH,
   });
 
@@ -167,7 +172,10 @@ export async function sweepHotlineTransportDeletes(options: {
     if (!messageSid) {
       result.foreign += 1;
       await prisma.groundMessages
-        .update({ where: { id: row.id }, data: { transportDeleteError: FOREIGN_ID_MARKER } })
+        .update({
+          where: { id: row.id },
+          data: { transportDeleteError: FOREIGN_ID_MARKER, transportDeleteAttemptedAt: new Date() },
+        })
         .catch((writeErr: unknown) => {
           console.error(
             `[hotline-transport-delete] could not mark row ${row.id} as a foreign id:`,
@@ -180,7 +188,11 @@ export async function sweepHotlineTransportDeletes(options: {
       await deleter(messageSid);
       await prisma.groundMessages.update({
         where: { id: row.id },
-        data: { transportDeletedAt: new Date(), transportDeleteError: null },
+        data: {
+          transportDeletedAt: new Date(),
+          transportDeleteError: null,
+          transportDeleteAttemptedAt: new Date(),
+        },
       });
       result.deleted += 1;
     } catch (err) {
@@ -191,7 +203,10 @@ export async function sweepHotlineTransportDeletes(options: {
       const error = failureErrorText(err instanceof Error ? err.message : String(err));
       console.error(`[hotline-transport-delete] message ${messageSid} not deleted: ${error}`);
       await prisma.groundMessages
-        .update({ where: { id: row.id }, data: { transportDeleteError: error } })
+        .update({
+          where: { id: row.id },
+          data: { transportDeleteError: error, transportDeleteAttemptedAt: new Date() },
+        })
         .catch((writeErr: unknown) => {
           console.error(
             `[hotline-transport-delete] could not record the failure on row ${row.id}:`,

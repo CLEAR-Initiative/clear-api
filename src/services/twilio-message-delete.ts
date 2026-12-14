@@ -40,9 +40,15 @@ export const TWILIO_DELETE_TIMEOUT_MS = 8_000;
 
 const TWILIO_API_BASE = "https://api.twilio.com/2010-04-01";
 
-/** Twilio message SIDs are "MM"/"SM" + 32 hex. Checked before the request so
- * a malformed id cannot build a path that reaches another resource. */
-const MESSAGE_SID_RE = /^[A-Z]{2}[0-9a-f]{32}$/;
+/** Twilio message SIDs are "MM"/"SM" + 32 hex. Checked before the request so a
+ * malformed id cannot build a path that reaches another resource.
+ *
+ * Hex is case-INSENSITIVE because Twilio documents the pattern as
+ * `[0-9a-fA-F]{32}`. Being stricter than the documented contract buys no
+ * safety — traversal is already impossible without `/` or `.` — and costs the
+ * thing this module exists for: an uppercase SID would be read as another
+ * transport's id, marked foreign, and its copy left at Twilio forever. */
+const MESSAGE_SID_RE = /^[A-Z]{2}[0-9a-fA-F]{32}$/;
 
 export type TwilioDeleteOutcome =
   /** 204 — the copy is gone. */

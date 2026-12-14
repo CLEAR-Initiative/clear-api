@@ -4,9 +4,11 @@
 -- the transport's copy is gone, so a failed delete can be retried.
 ALTER TABLE "ground_messages"
   ADD COLUMN "transport_deleted_at" TIMESTAMP(3),
-  ADD COLUMN "transport_delete_error" TEXT;
+  ADD COLUMN "transport_delete_error" TEXT,
+  ADD COLUMN "transport_delete_attempted_at" TIMESTAMP(3);
 
--- The sweeper reads "oldest hotline message whose transport copy is still
--- there", so the index leads on the marker and orders by age.
-CREATE INDEX "ground_messages_transport_deleted_at_created_at_idx"
-  ON "ground_messages" ("transport_deleted_at", "created_at");
+-- The sweeper reads "hotline messages whose transport copy is still there,
+-- least-recently-tried first", so the index leads on the marker it filters on
+-- and then follows the order it sorts by.
+CREATE INDEX "ground_messages_transport_deleted_at_transport_delete_attem_idx"
+  ON "ground_messages" ("transport_deleted_at", "transport_delete_attempted_at", "created_at");
