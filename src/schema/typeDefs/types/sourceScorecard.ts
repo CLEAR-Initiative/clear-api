@@ -84,6 +84,10 @@ export const sourceScorecardTypeDef = gql`
     lastPublishedAt: DateTime
     """Seconds from \`lastPublishedAt\` to \`measuredAt\`; null when never seen."""
     freshnessSeconds: Float
+    """The latest \`collectedAt\` (the instant CLEAR received it) of an ingested Signal received in the range, up to \`measuredAt\`; null when none in the range."""
+    lastCollectedAt: DateTime
+    """Seconds from \`lastCollectedAt\` to \`measuredAt\`: how long the source has sent nothing. Null when nothing was received in the range."""
+    silenceSeconds: Float
     """Median of \`collectedAt\` minus \`publishedAt\`, in seconds, over the Signals received in the range; null when none."""
     ingestLagMedianSeconds: Float
     """90th percentile of the same lag, in seconds; null when none."""
