@@ -22,6 +22,14 @@ import {
   type UploadedMediaFile,
 } from "../../src/services/ground-ingest.js";
 
+const SECRET = "placeholder-pseudonym-secret";
+
+/** Every call goes through the real ingest with a fixed key. */
+const ingestExport = (
+  args: Omit<Parameters<typeof ingestWhatsAppExport>[0], "pseudonymSecret">,
+) => ingestWhatsAppExport({ ...args, pseudonymSecret: SECRET });
+
+
 const LRM = "‎";
 const NNBSP = " ";
 
@@ -112,7 +120,7 @@ describe("ingestWhatsAppExport — media handling", () => {
     const { db, threads } = makeStubDb();
     const { storer, calls } = stubStorer();
 
-    const result = await ingestWhatsAppExport({
+    const result = await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
@@ -137,7 +145,7 @@ describe("ingestWhatsAppExport — media handling", () => {
     const { db, threads } = makeStubDb();
     const { storer } = stubStorer();
 
-    await ingestWhatsAppExport({
+    await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
@@ -157,7 +165,7 @@ describe("ingestWhatsAppExport — media handling", () => {
   it("caption-less omitted media (file not in export) still becomes a row", async () => {
     const { db, threads } = makeStubDb();
 
-    await ingestWhatsAppExport({
+    await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
@@ -176,7 +184,7 @@ describe("ingestWhatsAppExport — media handling", () => {
     const { db } = makeStubDb();
     const { storer } = stubStorer();
 
-    const result = await ingestWhatsAppExport({
+    const result = await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
@@ -193,7 +201,7 @@ describe("ingestWhatsAppExport — media handling", () => {
   it("redacts phone numbers at persistence", async () => {
     const { db, threads } = makeStubDb();
 
-    await ingestWhatsAppExport({
+    await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",

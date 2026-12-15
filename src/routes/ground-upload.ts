@@ -40,6 +40,7 @@ import {
   type UploadedMediaFile,
 } from "../services/ground-ingest.js";
 import { uploadBufferToS3 } from "../services/s3.js";
+import { env } from "../utils/env.js";
 
 const router = Router();
 
@@ -121,11 +122,22 @@ router.post("/", preAuthLimit("ground-upload"), authenticate, uploadFields, asyn
       mimetype: storedGroundContentType(f.mimetype),
     }));
 
+    const { HOTLINE_PSEUDONYM_SECRET } = env;
+    if (!HOTLINE_PSEUDONYM_SECRET) {
+      console.error(
+        "[ground-upload] rejected: HOTLINE_PSEUDONYM_SECRET is not set — " +
+          "ingesting would store unkeyed sender refs",
+      );
+      res.status(503).json({ error: "Ground ingestion is not configured" });
+      return;
+    }
+
     const result = await ingestWhatsAppExport({
       db: prisma,
       groundSourceId: source.id,
       groupJid: source.transportId,
       exportText: chatFile.buffer.toString("utf-8"),
+      pseudonymSecret: HOTLINE_PSEUDONYM_SECRET,
       mediaFiles,
       storeMedia: (file, groundSourceId) =>
         uploadBufferToS3(

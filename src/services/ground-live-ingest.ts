@@ -14,9 +14,9 @@
  *   - senderRef is derived from the sender's JID, not the display name:
  *     the JID is the stable WhatsApp identity, while push names change
  *     freely. The raw sender JID is a phone number and is therefore
- *     NEVER persisted — it exists only inside the sha256 that produces
- *     the pseudonymous ref. (Export-derived refs hash the display name;
- *     the two paths intentionally do not collide.)
+ *     NEVER persisted — it exists only inside the keyed HMAC that
+ *     produces the pseudonymous ref (#1995). (Export-derived refs cover
+ *     the display name; the two paths intentionally do not collide.)
  *   - THE CONSENT GATE IS HARD. Export upload trusts the human uploader
  *     to have checked the source's policy record; live capture is
  *     unattended, so every payload is judged against the groundSources
@@ -50,7 +50,8 @@ export interface LiveIngestMessage {
   messageId: string;
   /** Sender's WhatsApp JID. Hashed into senderRef, never persisted. */
   senderJid: string;
-  /** Sender's display (push) name. Private tier only. */
+  /** Sender's display (push) name. Accepted for payload compatibility with
+   * the gateway and discarded: #1995 stopped persisting it. */
   senderName?: string | null;
   /** Message timestamp, ISO 8601. */
   timestamp: string;
@@ -162,8 +163,11 @@ export function liveExternalId(groupJid: string, messageId: string): string {
 export async function ingestLiveMessages(options: {
   db: GroundLiveIngestDb;
   messages: LiveIngestMessage[];
+  /** Keys the sender pseudonyms (env HOTLINE_PSEUDONYM_SECRET). Shared with
+   * the hotline path: rotating it unlinks both. */
+  pseudonymSecret: string;
 }): Promise<LiveIngestResult> {
-  const { db, messages } = options;
+  const { db, messages, pseudonymSecret } = options;
   if (messages.length === 0) {
     return { ok: true, created: 0, skipped: 0, sources: [] };
   }
@@ -223,8 +227,7 @@ export async function ingestLiveMessages(options: {
         groundSourceId: source.id,
         externalId,
         sentAt: new Date(message.timestamp),
-        senderRef: deriveSenderRef(source.id, message.senderJid),
-        senderName: message.senderName ?? null,
+        senderRef: deriveSenderRef(pseudonymSecret, source.id, message.senderJid),
         text,
         mediaKeys: message.mediaKeys ?? [],
         mediaRefs,

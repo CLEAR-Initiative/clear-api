@@ -10,7 +10,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { request as httpRequest, type Server } from "node:http";
 
-const { resolveRequestAuthMock, ingestMock, prismaStub } = vi.hoisted(() => ({
+const { resolveRequestAuthMock, ingestMock, prismaStub, envStub } = vi.hoisted(() => ({
+  envStub: {} as Record<string, string | undefined>,
   resolveRequestAuthMock: vi.fn(),
   ingestMock: vi.fn(async () => ({ created: 0, skipped: 0 })),
   prismaStub: {
@@ -26,6 +27,7 @@ vi.mock("../../src/utils/request-auth.js", () => ({
   resolveRequestAuthOnce: (req: { headers: unknown }) => resolveRequestAuthMock(req.headers),
 }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaStub }));
+vi.mock("../../src/utils/env.js", () => ({ env: envStub }));
 vi.mock("../../src/services/s3.js", () => ({ uploadBufferToS3: vi.fn(async (_b: Buffer, key: string) => key) }));
 vi.mock("../../src/services/ground-ingest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/ground-ingest.js")>()),
@@ -81,6 +83,7 @@ describe("POST /api/ground/upload", () => {
   });
 
   beforeEach(() => {
+    envStub.HOTLINE_PSEUDONYM_SECRET = "test-secret-at-least-16-chars";
     resolveRequestAuthMock.mockReset();
     ingestMock.mockClear();
   });

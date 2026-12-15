@@ -268,7 +268,7 @@ describe("POST /api/webhooks/twilio/whatsapp", () => {
 
     expect(prismaStub.__threads).toHaveLength(1);
     const message = prismaStub.__threads[0].message;
-    expect(message.senderName).toBeNull();
+    expect(message).not.toHaveProperty("senderName");
     expect(message.senderRef).toBe(
       hotlinePseudonym("test-secret-at-least-16-chars", HOTLINE_NUMBER, "whatsapp:+249111222333"),
     );

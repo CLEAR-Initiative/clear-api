@@ -28,7 +28,7 @@
  * unit-testable (tests/services/whatsapp-export.test.ts).
  */
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 export interface ParsedExportMessage {
   sentAt: Date;
@@ -247,16 +247,43 @@ function finaliseMessage(m: {
 }
 
 /**
- * Deterministic pseudonymous sender reference: "s_" + 12 hex of
- * sha256(groundSourceId | senderName). Stable per (source, sender) so a
- * reviewer can follow one contributor through a thread without ever seeing
- * the name outside the private tier.
+ * Deterministic pseudonymous sender reference, stable per (source, sender)
+ * so a reviewer can follow one contributor through a thread.
+ *
+ * The HMAC is the point: the identity it covers is a phone number (live
+ * capture) or a display name (export). Both are guessable, so an unkeyed
+ * hash can be confirmed against a leaked number by anyone holding the
+ * database. The key lives in the environment, so confirming a candidate
+ * now needs the database AND the key.
+ *
+ * The inner sha256 is not redundant — it is the legacy unkeyed ref body,
+ * and HMACing that rather than the identity is what lets
+ * scripts/backfill-sender-refs.ts re-key rows whose sender identity was
+ * never persisted. Changing the composition orphans every ref it has
+ * already produced.
  */
-export function deriveSenderRef(groundSourceId: string, senderName: string): string {
-  const digest = createHash("sha256")
-    .update(`${groundSourceId}|${senderName}`)
-    .digest("hex");
-  return `s_${digest.slice(0, 12)}`;
+export function deriveSenderRef(
+  secret: string,
+  groundSourceId: string,
+  senderIdentity: string,
+): string {
+  return keySenderRef(secret, legacySenderRefBody(groundSourceId, senderIdentity));
+}
+
+/** Body of the pre-#1995 unkeyed ref, which was stored as "s_" + this. */
+export function legacySenderRefBody(groundSourceId: string, senderIdentity: string): string {
+  return createHash("sha256")
+    .update(`${groundSourceId}|${senderIdentity}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/** Takes the legacy body alone, not the identity, so the backfill can re-key
+ * a stored "s_" ref it cannot re-derive. */
+export function keySenderRef(secret: string, legacyBody: string): string {
+  if (!secret) throw new Error("keySenderRef: empty pseudonym secret");
+  const digest = createHmac("sha256", secret).update(legacyBody).digest("hex");
+  return `g_${digest.slice(0, 12)}`;
 }
 
 /**

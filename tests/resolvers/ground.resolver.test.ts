@@ -146,7 +146,6 @@ describe("groundMessagesForClassification", () => {
     text: "synthetic text",
     sentAt: new Date("2026-08-04T10:00:00Z"),
     senderRef: "s_abc123def456",
-    senderName: "PRIVATE NAME — must not leak",
     mediaKeys: [] as string[],
     mediaRefs: [] as string[],
     omittedMediaCount: 0,
@@ -190,7 +189,6 @@ describe("groundMessagesForClassification", () => {
         transcribeError: null,
       },
     ]);
-    expect(JSON.stringify(result)).not.toContain("PRIVATE NAME");
   });
 
   it("voiceMediaKeys picks only the media keys paired with a voice- ref", async () => {
@@ -406,8 +404,8 @@ describe("groundThreadsForSource", () => {
 
 describe("GroundThread relation resolvers", () => {
   const messageRows = [
-    { id: "m1", senderName: "PRIVATE NAME", senderRef: "s_1" },
-    { id: "m2", senderName: null, senderRef: "s_2" },
+    { id: "m1", senderRef: "g_1" },
+    { id: "m2", senderRef: "g_2" },
   ];
 
   function prismaWithMessages() {
@@ -430,28 +428,19 @@ describe("GroundThread relation resolvers", () => {
     });
   });
 
-  it("messages scrubs senderName for a pipeline-role caller", async () => {
-    const { prisma } = prismaWithMessages();
-    const result = await groundResolvers.GroundThread.messages(
-      { id: "t1" },
-      null,
-      buildContext(PIPELINE, prisma),
-    );
-    expect(JSON.stringify(result)).not.toContain("PRIVATE NAME");
-    expect(result).toEqual([
-      { id: "m1", senderName: null, senderRef: "s_1" },
-      { id: "m2", senderName: null, senderRef: "s_2" },
-    ]);
-  });
 
-  it("messages keeps senderName for an admin (private-tier reviewer)", async () => {
-    const { prisma } = prismaWithMessages();
+  it("messages returns the thread's rows oldest-first", async () => {
+    const { prisma, findMany } = prismaWithMessages();
     const result = await groundResolvers.GroundThread.messages(
       { id: "t1" },
       null,
       buildContext(ADMIN, prisma),
     );
     expect(result).toEqual(messageRows);
+    expect(findMany).toHaveBeenCalledExactlyOnceWith({
+      where: { threadId: "t1" },
+      orderBy: { sentAt: "asc" },
+    });
   });
 });
 

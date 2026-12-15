@@ -2949,8 +2949,9 @@ model groundThreads {
 }
 
 /// Canonical parsed message — the staging tier's unit of ingestion.
-/// Text is phone-number-redacted AT PERSISTENCE (never stored raw);
-/// senderName is private-tier only and is scrubbed from anything promoted.
+/// Text is phone-number-redacted AT PERSISTENCE (never stored raw); the
+/// sender's display name is not stored at all, and senderRef is scrubbed
+/// from anything promoted.
 model groundMessages {
   id             String        @id @default(cuid())
   groundSourceId String        @map("ground_source_id")
@@ -2967,11 +2968,11 @@ model groundMessages {
   sentAt DateTime @map("sent_at")
 
   /// Pseudonymous, deterministic per (source, sender) — safe to render in
-  /// review UIs ("s_ab12cd34"). Still identity-shaped, so promotion scrubs
-  /// senderRef along with senderName.
+  /// review UIs. Keyed with HMAC-SHA256 (#1995), so a leaked phone number
+  /// cannot be confirmed against it from the database alone: "g_…" for a
+  /// group source, "h_…" for the hotline. Still identity-shaped, so
+  /// promotion scrubs it.
   senderRef  String  @map("sender_ref")
-  /// Raw sender display name from the export. Private tier only.
-  senderName String? @map("sender_name")
 
   /// Message text with phone numbers regex-redacted at persistence.
   /// Empty string for caption-less media messages. Canonical for audit and

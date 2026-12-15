@@ -5,9 +5,9 @@
  * and alerting exactly like Dataminr/ACLED ones).
  *
  * Non-negotiable (PRD §4): ALL sender identity is scrubbed from what is
- * promoted. `senderName` and even the pseudonymous `senderRef` stay in
- * the private staging tier; the promoted rawData carries message content
- * and provenance (thread id, externalIds, timestamps, uncertainty) only.
+ * promoted. Even the pseudonymous `senderRef` stays in the private
+ * staging tier; the promoted rawData carries message content and
+ * provenance (thread id, externalIds, timestamps, uncertainty) only.
  *
  * The mapping is pure (unit-tested with a scrub assertion); the
  * dataSources row lookup/create is the only I/O here.
@@ -32,8 +32,8 @@ export interface PromotableMessage {
   classification: string | null;
   uncertainty: string | null;
   isEdited: boolean;
-  // NOTE: senderRef / senderName deliberately NOT part of this shape —
-  // the type system keeps identity out of the promotion path.
+  // NOTE: senderRef deliberately NOT part of this shape — the type system
+  // keeps identity out of the promotion path.
 }
 
 export interface PromotedSignalInput {

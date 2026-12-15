@@ -24,7 +24,6 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   externalId: "hotline:gs_1:m1",
   sentAt: new Date("2026-08-04T10:00:00Z"),
   senderRef: "s_abc123def456",
-  senderName: null,
   text: "",
   mediaKeys: [] as string[],
   mediaRefs: [] as string[],
