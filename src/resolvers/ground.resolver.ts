@@ -285,10 +285,9 @@ export const groundResolvers = {
 
     /**
      * PIPELINE CONTRACT: the classification/threading worker's read
-     * surface. Returns all
-     * messages for the source, oldest first, so the worker can both
-     * label unclassified rows and assemble threads (clusters of staged
-     * Signals) with full context.
+     * surface. Returns all messages for the source, oldest first, so the
+     * worker can both label unclassified rows and assemble threads
+     * (clusters of staged Signals) with full context.
      *
      * Drains pass `unclassifiedOnly` / `awaitingTranscript` so the window
      * holds only their work queue. Without them the window is the source's

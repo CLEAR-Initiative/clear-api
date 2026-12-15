@@ -1,18 +1,6 @@
 /**
- * Backfill: re-key the group paths' sender refs (Exponential #1995).
- *
- * Rewrites every unkeyed "s_<12 hex>" ref to its keyed "g_<12 hex>" form.
- * The sender identity behind a live-captured ref was never persisted, so
- * the new ref cannot be re-derived from the sender — it is computed from
- * the stored ref itself, which is exactly what deriveSenderRef's inner
- * sha256 exists for. One sender keeps one ref across the rewrite.
- *
- * Idempotent: a re-keyed row starts "g_" and is no longer selected, so a
- * second run is a no-op. Hotline refs ("h_") were already keyed and are
- * never touched.
- *
- * Runs per distinct ref, not per row: the mapping is a pure function of the
- * old ref, so all of one sender's messages move in a single updateMany.
+ * Backfill: re-key the group paths' sender refs, "s_" -> "g_"
+ * (docs/adr/0028-group-sender-refs-are-keyed.md).
  *
  * Usage
  *   bunx tsx scripts/backfill-sender-refs.ts            # dry-run summary
@@ -38,6 +26,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Grouped, not per row: the mapping is a pure function of the old ref.
   const groups = await prisma.groundMessages.groupBy({
     by: ["senderRef"],
     where: { senderRef: { startsWith: "s_" } },

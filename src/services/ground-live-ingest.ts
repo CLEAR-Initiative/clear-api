@@ -50,8 +50,7 @@ export interface LiveIngestMessage {
   messageId: string;
   /** Sender's WhatsApp JID. Hashed into senderRef, never persisted. */
   senderJid: string;
-  /** Sender's display (push) name. Accepted for payload compatibility with
-   * the gateway and discarded: #1995 stopped persisting it. */
+  /** Accepted because the gateway still sends it, and discarded. */
   senderName?: string | null;
   /** Message timestamp, ISO 8601. */
   timestamp: string;
@@ -163,8 +162,8 @@ export function liveExternalId(groupJid: string, messageId: string): string {
 export async function ingestLiveMessages(options: {
   db: GroundLiveIngestDb;
   messages: LiveIngestMessage[];
-  /** Keys the sender pseudonyms (env HOTLINE_PSEUDONYM_SECRET). Shared with
-   * the hotline path: rotating it unlinks both. */
+  /** env HOTLINE_PSEUDONYM_SECRET — shared with the hotline, so rotating it
+   * unlinks both. */
   pseudonymSecret: string;
 }): Promise<LiveIngestResult> {
   const { db, messages, pseudonymSecret } = options;

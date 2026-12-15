@@ -246,22 +246,8 @@ function finaliseMessage(m: {
   };
 }
 
-/**
- * Deterministic pseudonymous sender reference, stable per (source, sender)
- * so a reviewer can follow one contributor through a thread.
- *
- * The HMAC is the point: the identity it covers is a phone number (live
- * capture) or a display name (export). Both are guessable, so an unkeyed
- * hash can be confirmed against a leaked number by anyone holding the
- * database. The key lives in the environment, so confirming a candidate
- * now needs the database AND the key.
- *
- * The inner sha256 is not redundant — it is the legacy unkeyed ref body,
- * and HMACing that rather than the identity is what lets
- * scripts/backfill-sender-refs.ts re-key rows whose sender identity was
- * never persisted. Changing the composition orphans every ref it has
- * already produced.
- */
+/** Changing this composition orphans every ref it has already produced —
+ * docs/adr/0028-group-sender-refs-are-keyed.md. */
 export function deriveSenderRef(
   secret: string,
   groundSourceId: string,
@@ -270,7 +256,6 @@ export function deriveSenderRef(
   return keySenderRef(secret, legacySenderRefBody(groundSourceId, senderIdentity));
 }
 
-/** Body of the pre-#1995 unkeyed ref, which was stored as "s_" + this. */
 export function legacySenderRefBody(groundSourceId: string, senderIdentity: string): string {
   return createHash("sha256")
     .update(`${groundSourceId}|${senderIdentity}`)
@@ -278,8 +263,8 @@ export function legacySenderRefBody(groundSourceId: string, senderIdentity: stri
     .slice(0, 12);
 }
 
-/** Takes the legacy body alone, not the identity, so the backfill can re-key
- * a stored "s_" ref it cannot re-derive. */
+/** Takes the legacy body, not the identity: the sender JID is never
+ * persisted, so the backfill has only the stored ref to work from. */
 export function keySenderRef(secret: string, legacyBody: string): string {
   if (!secret) throw new Error("keySenderRef: empty pseudonym secret");
   const digest = createHmac("sha256", secret).update(legacyBody).digest("hex");

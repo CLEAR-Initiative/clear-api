@@ -129,8 +129,8 @@ export async function ingestWhatsAppExport(options: {
    * externalId scheme is "whatsapp:{groupJid}:{contentHash}". */
   groupJid: string;
   exportText: string;
-  /** Keys the sender pseudonyms (env HOTLINE_PSEUDONYM_SECRET). Shared with
-   * the hotline path: rotating it unlinks both. */
+  /** env HOTLINE_PSEUDONYM_SECRET — shared with the hotline, so rotating it
+   * unlinks both. */
   pseudonymSecret: string;
   /** Attachment files uploaded alongside the chat .txt. Matched to
    * messages by the filename in their `<attached: …>` refs. */

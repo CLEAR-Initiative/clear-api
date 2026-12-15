@@ -2967,11 +2967,9 @@ model groundMessages {
 
   sentAt DateTime @map("sent_at")
 
-  /// Pseudonymous, deterministic per (source, sender) — safe to render in
-  /// review UIs. Keyed with HMAC-SHA256 (#1995), so a leaked phone number
-  /// cannot be confirmed against it from the database alone: "g_…" for a
-  /// group source, "h_…" for the hotline. Still identity-shaped, so
-  /// promotion scrubs it.
+  /// Keyed pseudonym, deterministic per (source, sender): "g_…" for a group
+  /// source, "h_…" for the hotline. Still identity-shaped, so promotion
+  /// scrubs it.
   senderRef  String  @map("sender_ref")
 
   /// Message text with phone numbers regex-redacted at persistence.

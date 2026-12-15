@@ -124,10 +124,9 @@ export const groundTypeDef = gql`
     """Idempotency id, scheme "whatsapp:{groupJid}:{messageId}"."""
     externalId: String!
     sentAt: DateTime!
-    """Pseudonymous per-(source, sender) reference, e.g. "g_ab12cd34ef56"
-    for a group source and "h_ab12cd34ef56" for the hotline. Keyed: the
-    sender identity behind it cannot be confirmed from the database
-    alone."""
+    """Keyed pseudonymous per-(source, sender) reference, e.g.
+    "g_ab12cd34ef56" for a group source and "h_ab12cd34ef56" for the
+    hotline."""
     senderRef: String!
     """Message text (redacted). Empty for caption-less media messages.
     Always the reporter's original words — translations are a separate

@@ -231,10 +231,9 @@ describe("identity + idempotency derivations", () => {
     expect(() => deriveSenderRef("", "src_1", "Basma")).toThrow(/secret/);
   });
 
+  // The invariant the backfill rests on: re-keying a stored "s_" ref must
+  // land where a fresh ingest of that sender would.
   it("keying the legacy ref body reproduces what ingestion derives", () => {
-    // The invariant scripts/backfill-sender-refs.ts rests on: it re-keys a
-    // stored "s_" ref whose sender identity was never persisted, and must
-    // land on the value a fresh ingest of that same sender would produce.
     const legacyBody = legacySenderRefBody("src_1", "Basma");
     expect(`s_${legacyBody}`).toMatch(/^s_[0-9a-f]{12}$/);
     expect(keySenderRef(SECRET, legacyBody)).toBe(deriveSenderRef(SECRET, "src_1", "Basma"));

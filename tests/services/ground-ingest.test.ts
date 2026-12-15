@@ -24,7 +24,6 @@ import {
 
 const SECRET = "placeholder-pseudonym-secret";
 
-/** Every call goes through the real ingest with a fixed key. */
 const ingestExport = (
   args: Omit<Parameters<typeof ingestWhatsAppExport>[0], "pseudonymSecret">,
 ) => ingestWhatsAppExport({ ...args, pseudonymSecret: SECRET });

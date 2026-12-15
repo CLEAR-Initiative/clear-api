@@ -23,7 +23,6 @@ import {
 
 const SECRET = "placeholder-pseudonym-secret";
 
-/** Every call goes through the real ingest with a fixed key. */
 const ingest = (
   args: Omit<Parameters<typeof ingestLiveMessages>[0], "pseudonymSecret">,
 ) => ingestLiveMessages({ ...args, pseudonymSecret: SECRET });
@@ -243,8 +242,6 @@ describe("ingestLiveMessages — normalization and persistence", () => {
     expect(stored.externalId).toBe(`whatsapp:${CONSENTED_JID}:MSG001`);
     expect(stored.sentAt.toISOString()).toBe("2026-08-04T10:00:00.000Z");
     expect(threads[0]!.title).toContain("Synthetic report");
-    // The payload carries a push name (the gateway still sends one) and
-    // nothing persists it (#1995).
     expect(JSON.stringify(threads)).not.toContain("Synthetic Sender");
   });
 
