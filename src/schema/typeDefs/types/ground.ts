@@ -115,18 +115,19 @@ export const groundTypeDef = gql`
 
   """A staged Signal: a canonical message parsed from a WhatsApp source,
   held in the ground staging tier until its thread is reviewed. Text is
-  phone-number-redacted at persistence. senderName is private-tier data and
-  is scrubbed from anything promoted to the signals graph."""
+  phone-number-redacted at persistence. The sender's display name is not
+  stored at all, and senderRef is scrubbed from anything promoted to the
+  signals graph."""
   type GroundMessage {
     id: ID!
     groundSourceId: String!
     """Idempotency id, scheme "whatsapp:{groupJid}:{messageId}"."""
     externalId: String!
     sentAt: DateTime!
-    """Pseudonymous per-(source, sender) reference, e.g. "s_ab12cd34ef56"."""
+    """Keyed pseudonymous per-(source, sender) reference, e.g.
+    "g_ab12cd34ef56" for a group source and "h_ab12cd34ef56" for the
+    hotline."""
     senderRef: String!
-    """Raw sender display name. Private tier only — never promoted."""
-    senderName: String
     """Message text (redacted). Empty for caption-less media messages.
     Always the reporter's original words — translations are a separate
     overlay (see \`translation\`), never written here."""
@@ -224,9 +225,7 @@ export const groundTypeDef = gql`
 
   """Pipeline-facing projection of a staged Signal for the
   classification/threading worker (clear-pipeline's
-  classify_ground_messages task). Deliberately excludes senderName —
-  the pipeline never sees private-tier identity, only the pseudonymous
-  senderRef."""
+  classify_ground_messages task)."""
   type GroundMessageForClassification {
     id: ID!
     text: String!

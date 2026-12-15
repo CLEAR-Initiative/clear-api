@@ -27,7 +27,6 @@ const message = {
   externalId: "hotline:gs_1:m1",
   sentAt: new Date("2026-09-30T10:00:00Z"),
   senderRef: "s_abc123def456",
-  senderName: null,
   text: ARABIC,
   language: "ar",
   mediaKeys: [] as string[],

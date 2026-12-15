@@ -20,6 +20,13 @@ import {
   type GroundLiveIngestDb,
   type LiveIngestMessage,
 } from "../../src/services/ground-live-ingest.js";
+
+const SECRET = "placeholder-pseudonym-secret";
+
+const ingest = (
+  args: Omit<Parameters<typeof ingestLiveMessages>[0], "pseudonymSecret">,
+) => ingestLiveMessages({ ...args, pseudonymSecret: SECRET });
+
 import { type GroundMessageCreate } from "../../src/services/ground-ingest.js";
 import { deriveSenderRef, PHONE_REDACTION_PLACEHOLDER } from "../../src/services/whatsapp-export.js";
 
@@ -169,7 +176,7 @@ describe("normalizeConsentScope", () => {
 describe("ingestLiveMessages — consent gate", () => {
   it("rejects a payload whose JID has no ground source, persisting nothing", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    const result = await ingestLiveMessages({
+    const result = await ingest({
       db,
       messages: [message({ groupJid: UNKNOWN_JID })],
     });
@@ -191,7 +198,7 @@ describe("ingestLiveMessages — consent gate", () => {
         consentScope: "links and resources only",
       }),
     ]);
-    const result = await ingestLiveMessages({
+    const result = await ingest({
       db,
       messages: [message({ groupJid: LINKS_ONLY_JID })],
     });
@@ -202,7 +209,7 @@ describe("ingestLiveMessages — consent gate", () => {
 
   it("one unconsented JID rejects the WHOLE batch — consented messages are not smuggled in", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    const result = await ingestLiveMessages({
+    const result = await ingest({
       db,
       messages: [
         message(),
@@ -225,7 +232,7 @@ describe("ingestLiveMessages — consent gate", () => {
 describe("ingestLiveMessages — normalization and persistence", () => {
   it("creates a groundMessage + placeholder thread with the export path's rules", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    const result = await ingestLiveMessages({ db, messages: [message()] });
+    const result = await ingest({ db, messages: [message()] });
 
     expect(result).toMatchObject({ ok: true, created: 1, skipped: 0 });
     expect(threads).toHaveLength(1);
@@ -233,14 +240,14 @@ describe("ingestLiveMessages — normalization and persistence", () => {
     const stored = threads[0]!.message;
     expect(stored.groundSourceId).toBe("gs_consented");
     expect(stored.externalId).toBe(`whatsapp:${CONSENTED_JID}:MSG001`);
-    expect(stored.senderName).toBe("Synthetic Sender");
     expect(stored.sentAt.toISOString()).toBe("2026-08-04T10:00:00.000Z");
     expect(threads[0]!.title).toContain("Synthetic report");
+    expect(JSON.stringify(threads)).not.toContain("Synthetic Sender");
   });
 
   it("redacts phone numbers at persistence and extracts uncertainty markers", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    await ingestLiveMessages({
+    await ingest({
       db,
       messages: [
         message({
@@ -258,18 +265,18 @@ describe("ingestLiveMessages — normalization and persistence", () => {
   it("derives senderRef from the sender JID and never persists the JID itself", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
     const senderJid = "444000444@s.whatsapp.net";
-    await ingestLiveMessages({ db, messages: [message({ senderJid })] });
+    await ingest({ db, messages: [message({ senderJid })] });
 
     const stored = threads[0]!.message;
-    expect(stored.senderRef).toBe(deriveSenderRef("gs_consented", senderJid));
-    expect(stored.senderRef).toMatch(/^s_[0-9a-f]{12}$/);
+    expect(stored.senderRef).toBe(deriveSenderRef(SECRET, "gs_consented", senderJid));
+    expect(stored.senderRef).toMatch(/^g_[0-9a-f]{12}$/);
     // The raw JID (a phone number) must not appear in any persisted field.
     expect(JSON.stringify(threads)).not.toContain(senderJid);
   });
 
   it("accepts caption-less media messages and stores their keys", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    await ingestLiveMessages({
+    await ingest({
       db,
       messages: [
         message({
@@ -288,8 +295,8 @@ describe("ingestLiveMessages — normalization and persistence", () => {
 
   it("is idempotent on redelivery: same messageId skips, never duplicates", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    const first = await ingestLiveMessages({ db, messages: [message()] });
-    const second = await ingestLiveMessages({ db, messages: [message()] });
+    const first = await ingest({ db, messages: [message()] });
+    const second = await ingest({ db, messages: [message()] });
 
     expect(first).toMatchObject({ ok: true, created: 1, skipped: 0 });
     expect(second).toMatchObject({ ok: true, created: 0, skipped: 1 });
@@ -298,7 +305,7 @@ describe("ingestLiveMessages — normalization and persistence", () => {
 
   it("dedupes duplicate messageIds within one payload", async () => {
     const { db, threads } = makeStubDb([consentedSource()]);
-    const result = await ingestLiveMessages({
+    const result = await ingest({
       db,
       messages: [message(), message()],
     });
@@ -313,7 +320,7 @@ describe("ingestLiveMessages — normalization and persistence", () => {
       consentedSource(),
       consentedSource({ id: "gs_second", transportId: secondJid }),
     ]);
-    const result = await ingestLiveMessages({
+    const result = await ingest({
       db,
       messages: [
         message(),

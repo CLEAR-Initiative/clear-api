@@ -36,10 +36,6 @@ export interface GroundMessageCreate {
   externalId: string;
   sentAt: Date;
   senderRef: string;
-  /** Nullable because live capture (ground-live-ingest.ts) shares this
-   * create shape and a sender may have no push name. Export parsing
-   * always supplies one. */
-  senderName: string | null;
   text: string;
   mediaKeys: string[];
   mediaRefs: string[];
@@ -133,13 +129,16 @@ export async function ingestWhatsAppExport(options: {
    * externalId scheme is "whatsapp:{groupJid}:{contentHash}". */
   groupJid: string;
   exportText: string;
+  /** env HOTLINE_PSEUDONYM_SECRET — shared with the hotline, so rotating it
+   * unlinks both. */
+  pseudonymSecret: string;
   /** Attachment files uploaded alongside the chat .txt. Matched to
    * messages by the filename in their `<attached: …>` refs. */
   mediaFiles?: UploadedMediaFile[];
   /** Required when mediaFiles are provided. */
   storeMedia?: MediaStorer;
 }): Promise<IngestResult> {
-  const { db, groundSourceId, groupJid, exportText } = options;
+  const { db, groundSourceId, groupJid, exportText, pseudonymSecret } = options;
   const mediaFiles = options.mediaFiles ?? [];
 
   const parsed = withExternalIds(groupJid, parseWhatsAppExport(exportText));
@@ -197,8 +196,7 @@ export async function ingestWhatsAppExport(options: {
       groundSourceId,
       externalId: message.externalId,
       sentAt: message.sentAt,
-      senderRef: deriveSenderRef(groundSourceId, message.senderName),
-      senderName: message.senderName,
+      senderRef: deriveSenderRef(pseudonymSecret, groundSourceId, message.senderName),
       text,
       mediaKeys,
       mediaRefs: message.mediaRefs,

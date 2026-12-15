@@ -187,9 +187,9 @@ const envSchema = z.object({
   // Pipeline V3). All three must be set for the route to accept traffic;
   // it answers 503 otherwise. HOTLINE_WEBHOOK_URL is the EXACT public
   // URL Twilio calls (signature validation is defined over it);
-  // HOTLINE_PSEUDONYM_SECRET keys the per-conversation reporter
-  // pseudonyms (services/hotline-ingest.ts) — rotating it unlinks all
-  // prior pseudonyms.
+  // HOTLINE_PSEUDONYM_SECRET keys the hotline's reporter pseudonyms and the
+  // group paths' sender refs, so rotating it unlinks both. Optional here;
+  // the routes that need it answer 503 rather than store an unkeyed ref.
   HOTLINE_WEBHOOK_URL: optionalUrl(),
   HOTLINE_PSEUDONYM_SECRET: z.preprocess(
     (v) => (v === "" ? undefined : v),

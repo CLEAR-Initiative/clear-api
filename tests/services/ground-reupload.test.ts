@@ -21,6 +21,13 @@ import {
   type UploadedMediaFile,
 } from "../../src/services/ground-ingest.js";
 
+const SECRET = "placeholder-pseudonym-secret";
+
+const ingestExport = (
+  args: Omit<Parameters<typeof ingestWhatsAppExport>[0], "pseudonymSecret">,
+) => ingestWhatsAppExport({ ...args, pseudonymSecret: SECRET });
+
+
 const LRM = "‎";
 const NNBSP = " ";
 
@@ -95,10 +102,10 @@ describe("idempotent re-upload", () => {
       exportText: EXPORT_V1,
     };
 
-    const first = await ingestWhatsAppExport(args);
+    const first = await ingestExport(args);
     expect(first).toMatchObject({ created: 4, skipped: 0 });
 
-    const second = await ingestWhatsAppExport(args);
+    const second = await ingestExport(args);
     expect(second).toMatchObject({ created: 0, skipped: 4 });
 
     // Zero duplicate messages AND zero extra placeholder threads.
@@ -112,22 +119,22 @@ describe("idempotent re-upload", () => {
     // occurrence disambiguation gives them distinct stable ids.
     const { db, messages } = makeStubDb();
     const args = { db, groundSourceId: "src_1", groupJid: "jid@g.us", exportText: EXPORT_V1 };
-    await ingestWhatsAppExport(args);
-    await ingestWhatsAppExport(args);
+    await ingestExport(args);
+    await ingestExport(args);
     const dupes = messages.filter((m) => m.mediaRefs.includes(PHOTO.originalname));
     expect(dupes).toHaveLength(2);
   });
 
   it("an appended export only creates the new tail", async () => {
     const { db, messages } = makeStubDb();
-    await ingestWhatsAppExport({
+    await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
       exportText: EXPORT_V1,
     });
 
-    const result = await ingestWhatsAppExport({
+    const result = await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
@@ -155,16 +162,16 @@ describe("idempotent re-upload", () => {
       storeMedia: storer,
     };
 
-    await ingestWhatsAppExport(args);
+    await ingestExport(args);
     expect(storeCalls).toHaveLength(1); // stored once, reused for the duplicate message
 
-    await ingestWhatsAppExport(args);
+    await ingestExport(args);
     expect(storeCalls).toHaveLength(1); // nothing new to store on re-upload
   });
 
   it("a concurrent-writer race on insert is absorbed as a skip, not an error", async () => {
     const { db, messages } = makeStubDb({ raceOnFirstCreate: true });
-    const result = await ingestWhatsAppExport({
+    const result = await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid@g.us",
@@ -177,13 +184,13 @@ describe("idempotent re-upload", () => {
 
   it("different sources ingest the same export independently", async () => {
     const { db, messages } = makeStubDb();
-    await ingestWhatsAppExport({
+    await ingestExport({
       db,
       groundSourceId: "src_1",
       groupJid: "jid-a@g.us",
       exportText: EXPORT_V1,
     });
-    const other = await ingestWhatsAppExport({
+    const other = await ingestExport({
       db,
       groundSourceId: "src_2",
       groupJid: "jid-b@g.us",

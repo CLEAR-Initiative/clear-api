@@ -1,6 +1,6 @@
 /**
  * Hotline ingest tests: the gate (kind + active, NOT consent scope), the
- * anonymity guarantees the ticket makes non-negotiable (no senderName,
+ * anonymity guarantees the ticket makes non-negotiable (no display name,
  * keyed per-conversation pseudonym, no raw handle anywhere), redaction,
  * MessageSid idempotency, and media ordering (gate → dedupe → fetch).
  * Hermetic: in-memory DB stub, injected storeMedia.
@@ -154,7 +154,7 @@ describe("ingestHotlineMessage", () => {
     const message = threads[0].message;
 
     // Anonymity: no display name, keyed pseudonym, no raw handle anywhere.
-    expect(message.senderName).toBeNull();
+    expect(message).not.toHaveProperty("senderName");
     expect(message.senderRef).toBe(hotlinePseudonym(SECRET, HOTLINE_NUMBER, REPORTER));
     expect(JSON.stringify(message)).not.toContain("+249111222333");
 

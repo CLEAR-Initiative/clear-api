@@ -285,11 +285,9 @@ export const groundResolvers = {
 
     /**
      * PIPELINE CONTRACT: the classification/threading worker's read
-     * surface. Projects staged messages WITHOUT private-tier identity
-     * (no senderName — only the pseudonymous senderRef). Returns all
-     * messages for the source, oldest first, so the worker can both
-     * label unclassified rows and assemble threads (clusters of staged
-     * Signals) with full context.
+     * surface. Returns all messages for the source, oldest first, so the
+     * worker can both label unclassified rows and assemble threads
+     * (clusters of staged Signals) with full context.
      *
      * Drains pass `unclassifiedOnly` / `awaitingTranscript` so the window
      * holds only their work queue. Without them the window is the source's
@@ -1287,13 +1285,6 @@ export const groundResolvers = {
         where: { threadId: parent.id },
         orderBy: { sentAt: "asc" },
       });
-      // PIPELINE CONTRACT: the pipeline never sees private-tier identity —
-      // not even by traversing a thread's messages relation (reachable via
-      // groundThreadsForSource). Scrub the raw sender name for
-      // pipeline-role callers; the pseudonymous senderRef remains.
-      if (context.user?.role === "pipeline") {
-        return rows.map((row) => ({ ...row, senderName: null }));
-      }
       return rows;
     },
     /** Ids of the thread's messages, oldest first — the pipeline-facing

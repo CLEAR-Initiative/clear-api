@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { Server } from "node:http";
 
-const { resolveRequestAuthMock, prismaStub } = vi.hoisted(() => {
+const { resolveRequestAuthMock, prismaStub, envStub } = vi.hoisted(() => {
   const sources: Array<Record<string, unknown>> = [];
   const prismaStub = {
     __sources: sources,
@@ -26,7 +26,8 @@ const { resolveRequestAuthMock, prismaStub } = vi.hoisted(() => {
       create: vi.fn(async () => ({ id: "t1" })),
     },
   };
-  return { resolveRequestAuthMock: vi.fn(), prismaStub };
+  const envStub: Record<string, string | undefined> = {};
+  return { resolveRequestAuthMock: vi.fn(), prismaStub, envStub };
 });
 
 vi.mock("../../src/utils/request-auth.js", () => ({
@@ -34,6 +35,8 @@ vi.mock("../../src/utils/request-auth.js", () => ({
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaStub }));
+
+vi.mock("../../src/utils/env.js", () => ({ env: envStub }));
 
 import express from "express";
 import { groundIngestRouter } from "../../src/routes/ground-ingest.js";
@@ -77,6 +80,7 @@ describe("POST /api/ground/ingest", () => {
   });
 
   beforeEach(() => {
+    envStub.HOTLINE_PSEUDONYM_SECRET = "test-secret-at-least-16-chars";
     resolveRequestAuthMock.mockReset();
     prismaStub.groundThreads.create.mockClear();
     prismaStub.__sources.length = 0;
@@ -117,6 +121,18 @@ describe("POST /api/ground/ingest", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ created: 1, skipped: 0 });
     expect(prismaStub.groundThreads.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("503s rather than storing an unkeyed sender ref when the secret is absent", async () => {
+    envStub.HOTLINE_PSEUDONYM_SECRET = undefined;
+    resolveRequestAuthMock.mockResolvedValue({
+      user: { id: "machine", role: "pipeline" },
+      session: null,
+      authMethod: "api-key",
+    });
+    const res = await post(VALID_MESSAGE);
+    expect(res.status).toBe(503);
+    expect(prismaStub.groundThreads.create).not.toHaveBeenCalled();
   });
 
   it("accepts a batch envelope { messages: [...] }", async () => {

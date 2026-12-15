@@ -7831,8 +7831,9 @@ route as JSON).</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</t
     <td>—</td>
   </tr></tbody></table><h3 id="type-groundmessage"><code>GroundMessage</code> <span class="type-badge">object</span></h3><p>A staged Signal: a canonical message parsed from a WhatsApp source,
 held in the ground staging tier until its thread is reviewed. Text is
-phone-number-redacted at persistence. senderName is private-tier data and
-is scrubbed from anything promoted to the signals graph.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+phone-number-redacted at persistence. The sender's display name is not
+stored at all, and senderRef is scrubbed from anything promoted to the
+signals graph.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>id</code></td>
     <td><code>ID!</code></td>
     <td>—</td>
@@ -7851,11 +7852,9 @@ is scrubbed from anything promoted to the signals graph.</p><table class="ref-ta
   </tr><tr>
     <td><code>senderRef</code></td>
     <td><code>String!</code></td>
-    <td>Pseudonymous per-(source, sender) reference, e.g. &quot;s_ab12cd34ef56&quot;.</td>
-  </tr><tr>
-    <td><code>senderName</code></td>
-    <td><code>String</code></td>
-    <td>Raw sender display name. Private tier only — never promoted.</td>
+    <td>Keyed pseudonymous per-(source, sender) reference, e.g.
+&quot;g_ab12cd34ef56&quot; for a group source and &quot;h_ab12cd34ef56&quot; for the
+hotline.</td>
   </tr><tr>
     <td><code>text</code></td>
     <td><code>String!</code></td>
@@ -7950,9 +7949,7 @@ both the transcription and enrichment queues (&quot;transcription failed&quot;)
     <td>—</td>
   </tr></tbody></table><h3 id="type-groundmessageforclassification"><code>GroundMessageForClassification</code> <span class="type-badge">object</span></h3><p>Pipeline-facing projection of a staged Signal for the
 classification/threading worker (clear-pipeline's
-classify_ground_messages task). Deliberately excludes senderName —
-the pipeline never sees private-tier identity, only the pseudonymous
-senderRef.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+classify_ground_messages task).</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>id</code></td>
     <td><code>ID!</code></td>
     <td>—</td>

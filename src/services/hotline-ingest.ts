@@ -9,15 +9,11 @@
  *
  * What is DIFFERENT from the group paths (ground-ingest / ground-live-ingest):
  *
- *   - ANONYMITY IS STRICTER (ticket requirement: "no senderName/senderRef
- *     persisted; per-conversation pseudonym"). senderName is always null.
- *     The senderRef column carries a per-conversation pseudonym
- *     ("h_" + 12 hex) derived via HMAC-SHA256 with a server-side secret —
- *     NOT a plain hash like the group paths' deriveSenderRef. A plain
- *     sha256 of a phone number is dictionary-attackable (the phone-number
- *     space is small); the keyed HMAC is not reversible without the
- *     secret. In a 1:1 hotline chat, sender ↔ hotline IS the
- *     conversation, so the pseudonym is stable per conversation: a
+ *   - The senderRef column carries a per-conversation pseudonym
+ *     ("h_" + 12 hex) derived via HMAC-SHA256 with a server-side secret.
+ *     The group paths key their refs with the same secret since #1995, so
+ *     rotating it unlinks both. In a 1:1 hotline chat, sender ↔ hotline IS
+ *     the conversation, so the pseudonym is stable per conversation: a
  *     reviewer can see "same reporter, three messages" without anything
  *     resolvable back to a phone number.
  *
@@ -153,8 +149,8 @@ export async function resolveHotlineSource(
 /**
  * Per-conversation pseudonym: "h_" + 12 hex of
  * HMAC-SHA256(secret, transportId | senderHandle). The "h_" prefix keeps
- * hotline refs visually distinct from the group paths' "s_" refs in
- * review UIs. See the module doc for why this is keyed, not a bare hash.
+ * hotline refs visually distinct from the group paths' "g_" refs in
+ * review UIs.
  */
 export function hotlinePseudonym(
   secret: string,
@@ -264,8 +260,6 @@ export async function ingestHotlineMessage(options: {
     externalId,
     sentAt: message.sentAt,
     senderRef: hotlinePseudonym(options.pseudonymSecret, source.transportId, message.senderHandle),
-    // Hotline anonymity: no display name is ever persisted.
-    senderName: null,
     text,
     // Filled in below once the bytes are stored; see the function doc.
     mediaKeys: [],

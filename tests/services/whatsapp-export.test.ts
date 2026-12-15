@@ -15,6 +15,8 @@ import { describe, it, expect } from "vitest";
 import {
   deriveExternalId,
   deriveSenderRef,
+  legacySenderRefBody,
+  keySenderRef,
   extractUncertaintyMarker,
   parseWhatsAppExport,
   PHONE_REDACTION_PLACEHOLDER,
@@ -208,13 +210,33 @@ describe("extractUncertaintyMarker", () => {
   });
 });
 
+const SECRET = "placeholder-pseudonym-secret";
+
 describe("identity + idempotency derivations", () => {
   it("senderRef is pseudonymous, deterministic, and source-scoped", () => {
-    const a = deriveSenderRef("src_1", "Basma");
-    expect(a).toMatch(/^s_[0-9a-f]{12}$/);
+    const a = deriveSenderRef(SECRET, "src_1", "Basma");
+    expect(a).toMatch(/^g_[0-9a-f]{12}$/);
     expect(a).not.toContain("Basma");
-    expect(deriveSenderRef("src_1", "Basma")).toBe(a); // stable
-    expect(deriveSenderRef("src_2", "Basma")).not.toBe(a); // per-source
+    expect(deriveSenderRef(SECRET, "src_1", "Basma")).toBe(a); // stable
+    expect(deriveSenderRef(SECRET, "src_2", "Basma")).not.toBe(a); // per-source
+  });
+
+  it("senderRef is keyed — a different secret gives a different ref", () => {
+    expect(deriveSenderRef("placeholder-other-secret", "src_1", "Basma")).not.toBe(
+      deriveSenderRef(SECRET, "src_1", "Basma"),
+    );
+  });
+
+  it("refuses to derive a ref without a secret, rather than storing an unkeyed one", () => {
+    expect(() => deriveSenderRef("", "src_1", "Basma")).toThrow(/secret/);
+  });
+
+  // The invariant the backfill rests on: re-keying a stored "s_" ref must
+  // land where a fresh ingest of that sender would.
+  it("keying the legacy ref body reproduces what ingestion derives", () => {
+    const legacyBody = legacySenderRefBody("src_1", "Basma");
+    expect(`s_${legacyBody}`).toMatch(/^s_[0-9a-f]{12}$/);
+    expect(keySenderRef(SECRET, legacyBody)).toBe(deriveSenderRef(SECRET, "src_1", "Basma"));
   });
 
   it("externalIds follow the whatsapp:{groupJid}:{messageId} scheme and are stable", () => {

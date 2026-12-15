@@ -30,6 +30,7 @@ import { prisma } from "../lib/prisma.js";
 import { resolveRequestAuth } from "../utils/request-auth.js";
 import { keyCanWrite, READ_ONLY_KEY_MESSAGE } from "../utils/api-key-scopes.js";
 import { ingestLiveMessages } from "../services/ground-live-ingest.js";
+import { env } from "../utils/env.js";
 
 const router = Router();
 
@@ -88,7 +89,21 @@ router.post("/", async (req, res) => {
     }
     const messages = "messages" in parsed.data ? parsed.data.messages : [parsed.data];
 
-    const result = await ingestLiveMessages({ db: prisma, messages });
+    const { HOTLINE_PSEUDONYM_SECRET } = env;
+    if (!HOTLINE_PSEUDONYM_SECRET) {
+      console.error(
+        "[ground-ingest] rejected: HOTLINE_PSEUDONYM_SECRET is not set — " +
+          "ingesting would store unkeyed sender refs",
+      );
+      res.status(503).json({ error: "Ground ingestion is not configured" });
+      return;
+    }
+
+    const result = await ingestLiveMessages({
+      db: prisma,
+      messages,
+      pseudonymSecret: HOTLINE_PSEUDONYM_SECRET,
+    });
 
     if (!result.ok) {
       // The log line is part of the contract: unconsented ingest attempts

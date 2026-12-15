@@ -28,7 +28,7 @@
  * unit-testable (tests/services/whatsapp-export.test.ts).
  */
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 export interface ParsedExportMessage {
   sentAt: Date;
@@ -246,17 +246,29 @@ function finaliseMessage(m: {
   };
 }
 
-/**
- * Deterministic pseudonymous sender reference: "s_" + 12 hex of
- * sha256(groundSourceId | senderName). Stable per (source, sender) so a
- * reviewer can follow one contributor through a thread without ever seeing
- * the name outside the private tier.
- */
-export function deriveSenderRef(groundSourceId: string, senderName: string): string {
-  const digest = createHash("sha256")
-    .update(`${groundSourceId}|${senderName}`)
-    .digest("hex");
-  return `s_${digest.slice(0, 12)}`;
+/** Changing this composition orphans every ref it has already produced —
+ * docs/adr/0028-group-sender-refs-are-keyed.md. */
+export function deriveSenderRef(
+  secret: string,
+  groundSourceId: string,
+  senderIdentity: string,
+): string {
+  return keySenderRef(secret, legacySenderRefBody(groundSourceId, senderIdentity));
+}
+
+export function legacySenderRefBody(groundSourceId: string, senderIdentity: string): string {
+  return createHash("sha256")
+    .update(`${groundSourceId}|${senderIdentity}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/** Takes the legacy body, not the identity: the sender JID is never
+ * persisted, so the backfill has only the stored ref to work from. */
+export function keySenderRef(secret: string, legacyBody: string): string {
+  if (!secret) throw new Error("keySenderRef: empty pseudonym secret");
+  const digest = createHmac("sha256", secret).update(legacyBody).digest("hex");
+  return `g_${digest.slice(0, 12)}`;
 }
 
 /**
