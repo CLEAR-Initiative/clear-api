@@ -95,8 +95,24 @@ which is irreversible. For export-uploaded rows the name is still in the
 elsewhere.
 
 **Re-keying does not reach a backup.** A pre-migration Postgres dump still holds
-the unkeyed refs, so until those dumps rotate out, a leaked phone number can be
-confirmed against them whatever the live table says. Closing the exposure fully
-means waiting out `pg-backup.sh` retention, not merging this.
+the unkeyed refs, so a leaked phone number can be confirmed against one whatever
+the live table says.
+
+> **Amended 2026-12-17 (C-1993, clear-infra#138).** This record said the exposure
+> closes by waiting out `pg-backup.sh` retention. It does not close on its own.
+> The backups bucket is versioned, and the nightly prune deleted with
+> `aws s3 rm`, which writes a delete marker and keeps the version. Every dump the
+> prune had reported as deleted was still readable by version id: dev held 234
+> versions and delete markers under a retention of 7 days.
+>
+> Two changes in clear-infra#138 close it. A one-off purge deletes the retained
+> versions, and that is the only thing that reaches a dump already written.
+> From then on the prune deletes by version id, so retention is real, and
+> `pg-backup.sh` encrypts each dump with AES-256-CBC before upload. The key is
+> held in Vaultwarden and is never in the bucket, so a leaked dump is no longer a
+> readable one.
+>
+> The exposure closes when the purge has run against the prod bucket and the
+> encrypting prune is applied. Not before, and not by waiting.
 
 Promotion already scrubs the ref, keyed or not: it is still identity-shaped.
