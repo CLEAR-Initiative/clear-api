@@ -102,3 +102,79 @@ describeIfDb("Query.locations within (DB)", () => {
     );
   });
 });
+
+describeIfDb("Query.admin2Needs (DB)", () => {
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = (name: string) => `__test_needs_${name}_${stamp}`;
+  const COUNTRY = id("country");
+  const OTHER = id("other_country");
+  const DISTRICT = id("district");
+  const OTHER_DISTRICT = id("other_district");
+  const created: string[] = [];
+
+  const ctx = { prisma } as unknown as Context;
+  type NeedsRow = {
+    id: string;
+    population: string | null;
+    ancestorIds: string[];
+    metadata: { type: string; data: Record<string, unknown> }[];
+  };
+  const admin2Needs = (within: string[]) =>
+    locationResolvers.Query.admin2Needs(undefined, { within }, ctx) as Promise<NeedsRow[]>;
+
+  async function insert(locId: string, level: number, parentId: string | null, ancestorIds: string[]) {
+    await prisma.$executeRaw`
+      INSERT INTO "locations" ("id", "name", "level", "parent_id", "ancestor_ids", "geometry", "population")
+      VALUES (${locId}, ${locId}, ${level}, ${parentId}, ${ancestorIds}, ST_SetSRID(ST_MakePoint(30, 15), 4326), ${1000})
+    `;
+    created.push(locId);
+  }
+
+  beforeAll(async () => {
+    await insert(COUNTRY, 0, null, []);
+    await insert(OTHER, 0, null, []);
+    await insert(DISTRICT, 2, COUNTRY, [COUNTRY]);
+    await insert(OTHER_DISTRICT, 2, OTHER, [OTHER]);
+    await prisma.locationMetadata.createMany({
+      data: [
+        { locationId: DISTRICT, type: "ocha_3w", data: { as_of: "2026-10-31", sectors: [{ code: "NUT", name: "Nutrition", org_count: 3 }] } },
+        // MSNA carries a large `raw` survey blob the needs table never reads.
+        { locationId: DISTRICT, type: "msna_severity_082025", data: { as_of: "2025-08", sectors: { WASH: { label: "Severe", score: 40 } }, raw: { rows: "x".repeat(5000) } } },
+        // A type outside the two the needs table uses — must not be returned.
+        { locationId: DISTRICT, type: "worldpop_age_sex_2026", data: { total: 1000 } },
+      ],
+    });
+  });
+
+  afterAll(async () => {
+    // location_metadata cascade-deletes with its location.
+    await prisma.locations.deleteMany({ where: { id: { in: created } } });
+  });
+
+  it("returns a country's admin-2 districts, trimmed to the needs metadata with `raw` stripped", async () => {
+    const rows = await admin2Needs([COUNTRY]);
+    const row = rows.find((r) => r.id === DISTRICT);
+    expect(row).toBeTruthy();
+    expect(row!.ancestorIds).toContain(COUNTRY);
+    expect(row!.population).toBe("1000");
+
+    // Only the two needs types, never worldpop.
+    expect(row!.metadata.map((m) => m.type).sort()).toEqual([
+      "msna_severity_082025",
+      "ocha_3w",
+    ]);
+
+    const msna = row!.metadata.find((m) => m.type === "msna_severity_082025")!;
+    expect(msna.data.sectors).toBeTruthy();
+    expect(msna.data.raw).toBeUndefined(); // stripped server-side
+  });
+
+  it("excludes districts outside the scope", async () => {
+    const rows = await admin2Needs([COUNTRY]);
+    expect(rows.some((r) => r.id === OTHER_DISTRICT)).toBe(false);
+  });
+
+  it("returns [] for an empty scope without querying", async () => {
+    expect(await admin2Needs([])).toEqual([]);
+  });
+});

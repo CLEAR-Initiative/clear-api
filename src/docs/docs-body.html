@@ -427,6 +427,14 @@ and scoped to part of the hierarchy. `within` keeps only locations that are one 
 given IDs or descend from one, so `locations(level: 2, within: [stateId])` returns that
 state's districts. Omitted or empty means no scope.<div class="field-args"><span class="arg"><code>level: Int</code></span><span class="arg"><code>within: [String!]</code></span></div></td>
   </tr><tr>
+    <td><code>admin2Needs</code></td>
+    <td><code>[DistrictNeeds!]!</code></td>
+    <td>The admin-2 districts inside `within` (a country or state scope, matched by
+id or ancestry), each with only the Needs Assessment metadata — OCHA 3W
+(`ocha_3w`) and MSNA severity (`msna_severity_082025`) — and with the large
+unused MSNA `raw` key removed. One batched query for the whole scope, so the
+Needs tab does not fan out to one request per district.<div class="field-args"><span class="arg"><code>within: [String!]!</code></span></div></td>
+  </tr><tr>
     <td><code>location</code></td>
     <td><code>Location</code></td>
     <td>Look up a location by ID.<div class="field-args"><span class="arg"><code>id: String!</code></span></div></td>
@@ -7291,6 +7299,34 @@ Events store arrays of codes (GLIDE or CLEAR IDs).</p><table class="ref-table"><
     <td><code>idType</code></td>
     <td><code>String!</code></td>
     <td>Identifier system: &quot;glide_number&quot; or &quot;clear_id&quot;.</td>
+  </tr></tbody></table><h3 id="type-districtneeds"><code>DistrictNeeds</code> <span class="type-badge">object</span></h3><p>One admin-2 district with only the metadata the Needs Assessment reads.
+Returned by `admin2Needs` for a whole country/state scope in one query, so
+the Needs tab does not fetch each district on its own.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>id</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>population</code></td>
+    <td><code>String</code></td>
+    <td>Population residing in the district, or null when not yet computed.</td>
+  </tr><tr>
+    <td><code>ancestorIds</code></td>
+    <td><code>[String!]!</code></td>
+    <td>IDs of all ancestor locations (state, country).</td>
+  </tr><tr>
+    <td><code>metadata</code></td>
+    <td><code>[DistrictNeedsMetadata!]!</code></td>
+    <td>Current OCHA 3W (`ocha_3w`) and MSNA severity (`msna_severity_082025`)
+metadata only, with large unused keys (the MSNA `raw` survey rows) removed.</td>
+  </tr></tbody></table><h3 id="type-districtneedsmetadata"><code>DistrictNeedsMetadata</code> <span class="type-badge">object</span></h3><p>A single metadata row trimmed for the Needs Assessment — the stored `data`
+JSON with the `raw` key removed. Same `type`/`data` shape as `LocationMetadata`.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
+    <td><code>type</code></td>
+    <td><code>String!</code></td>
+    <td>—</td>
+  </tr><tr>
+    <td><code>data</code></td>
+    <td><code>JSON!</code></td>
+    <td>—</td>
   </tr></tbody></table><h3 id="type-entitycount"><code>EntityCount</code> <span class="type-badge">object</span></h3><p>One kind of detection's counts in a Brief.</p><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>total</code></td>
     <td><code>Int!</code></td>

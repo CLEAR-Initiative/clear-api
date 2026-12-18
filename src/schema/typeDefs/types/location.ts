@@ -79,4 +79,25 @@ export const locationTypeDef = gql`
     different containing A2s. Null on success."""
     abortedReason: String
   }
+
+  """One admin-2 district with only the metadata the Needs Assessment reads.
+  Returned by \`admin2Needs\` for a whole country/state scope in one query, so
+  the Needs tab does not fetch each district on its own."""
+  type DistrictNeeds {
+    id: String!
+    """Population residing in the district, or null when not yet computed."""
+    population: String
+    """IDs of all ancestor locations (state, country)."""
+    ancestorIds: [String!]!
+    """Current OCHA 3W (\`ocha_3w\`) and MSNA severity (\`msna_severity_082025\`)
+    metadata only, with large unused keys (the MSNA \`raw\` survey rows) removed."""
+    metadata: [DistrictNeedsMetadata!]!
+  }
+
+  """A single metadata row trimmed for the Needs Assessment — the stored \`data\`
+  JSON with the \`raw\` key removed. Same \`type\`/\`data\` shape as \`LocationMetadata\`."""
+  type DistrictNeedsMetadata {
+    type: String!
+    data: JSON!
+  }
 `;

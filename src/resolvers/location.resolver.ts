@@ -119,6 +119,41 @@ export const locationResolvers = {
     location: (_parent: unknown, args: { id: string }, { prisma }: Context) => {
       return prisma.locations.findUnique({ where: { id: args.id } });
     },
+    admin2Needs: async (
+      _parent: unknown,
+      args: { within: string[] },
+      { prisma }: Context,
+    ) => {
+      if (!args.within?.length) return [];
+      // One query for the whole scope: level-2 districts under `within`, each
+      // with only its current ocha_3w + msna_severity metadata, and the large
+      // MSNA `raw` survey rows stripped server-side (`data - 'raw'`). A country
+      // fans out to hundreds of districts, so a per-district resolve N+1s the DB
+      // pool — this keeps it to a single statement.
+      const rows = await prisma.$queryRaw<
+        Array<{ id: string; population: string | null; ancestorIds: string[]; metadata: unknown }>
+      >`
+        SELECT l.id,
+               l.population::text AS population,
+               l.ancestor_ids AS "ancestorIds",
+               COALESCE((
+                 SELECT jsonb_agg(jsonb_build_object('type', m.type, 'data', m.data - 'raw'))
+                 FROM location_metadata m
+                 WHERE m.location_id = l.id
+                   AND m.valid_to IS NULL
+                   AND m.type IN ('ocha_3w', 'msna_severity_082025')
+               ), '[]'::jsonb) AS metadata
+        FROM locations l
+        WHERE l.level = 2
+          AND (l.id = ANY(${args.within}::text[]) OR l.ancestor_ids && ${args.within}::text[])
+      `;
+      return rows.map((r) => ({
+        id: r.id,
+        population: r.population,
+        ancestorIds: r.ancestorIds ?? [],
+        metadata: Array.isArray(r.metadata) ? r.metadata : [],
+      }));
+    },
   },
   Mutation: {
     createLocation: async (

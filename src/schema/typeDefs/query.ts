@@ -216,6 +216,15 @@ export const queryTypeDef = gql`
     """
     locations(level: Int, within: [String!]): [Location!]!
 
+    """
+    The admin-2 districts inside \`within\` (a country or state scope, matched by
+    id or ancestry), each with only the Needs Assessment metadata — OCHA 3W
+    (\`ocha_3w\`) and MSNA severity (\`msna_severity_082025\`) — and with the large
+    unused MSNA \`raw\` key removed. One batched query for the whole scope, so the
+    Needs tab does not fan out to one request per district.
+    """
+    admin2Needs(within: [String!]!): [DistrictNeeds!]!
+
     """Look up a location by ID."""
     location(id: String!): Location
 
