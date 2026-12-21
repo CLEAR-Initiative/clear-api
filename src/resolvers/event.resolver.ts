@@ -140,6 +140,7 @@ interface EventAggregatesInput {
   // Absolute writes from the pipeline recompute: null/[] clears a fact no live
   // member supports any more.
   endedAt?: string | null;
+  startedAt?: string | null;
   startedAtAccuracy?: DateAccuracy | null;
   endedAtAccuracy?: DateAccuracy | null;
   magnitude?: number | null;
@@ -612,6 +613,7 @@ export const eventResolvers = {
         description: input.description,
         rewriteMembersHash: input.rewriteMembersHash,
         // Absolute aggregate writes — null/[] clears a withdrawn fact.
+        startedAt: dateOrKeep(input.startedAt),
         endedAt: dateOrKeep(input.endedAt),
         startedAtAccuracy: input.startedAtAccuracy,
         endedAtAccuracy: input.endedAtAccuracy,
@@ -666,14 +668,15 @@ export const eventResolvers = {
         }
 
         const row = await tx.events.update({ where: { id }, data });
-        // The facts this run gave the Event (ADR-0021). Of the logged facts,
-        // a recompute sets the onset accuracy only.
         if (isPipelineCaller(context)) {
           await writeEventFacts(
             tx,
             id,
             { runKind: args.runKind, pipelineVersion: args.pipelineVersion, runId: args.runId },
-            { startedAtAccuracy: input.startedAtAccuracy !== undefined },
+            {
+              startedAt: data.startedAt !== undefined,
+              startedAtAccuracy: data.startedAtAccuracy !== undefined,
+            },
           );
         }
         return row;

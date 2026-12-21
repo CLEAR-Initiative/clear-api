@@ -179,7 +179,7 @@ describe("signal recompute schema contract", () => {
          setEventAggregates(id: $id, input: $input, members: $members) { id rewriteMembersHash } }`,
       {
         id: "e1",
-        input: { rank: 1, populationAffected: "9007199254740993", rewriteMembersHash: "hh" },
+        input: { rank: 1, populationAffected: "9007199254740993", rewriteMembersHash: "hh", startedAt: "2026-03-01T00:00:00Z" },
         members: [{ id: "s1", revision: 2 }],
       },
       { $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) },
