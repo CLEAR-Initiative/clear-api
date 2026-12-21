@@ -179,52 +179,13 @@ describe("signal recompute schema contract", () => {
          setEventAggregates(id: $id, input: $input, members: $members) { id rewriteMembersHash } }`,
       {
         id: "e1",
-        input: { rank: 1, populationAffected: "9007199254740993", rewriteMembersHash: "hh" },
+        input: { rank: 1, populationAffected: "9007199254740993", rewriteMembersHash: "hh", startedAt: "2026-03-01T00:00:00Z" },
         members: [{ id: "s1", revision: 2 }],
       },
       { $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) },
     );
     expect(ok.errors).toBeUndefined();
     expect(ok.data?.setEventAggregates).toEqual({ id: "e1", rewriteMembersHash: "hh" });
-  });
-
-  it.each([
-    ["a value sets it", "2026-03-01T00:00:00.000Z", new Date("2026-03-01T00:00:00.000Z"), true],
-    ["null clears it", null, null, true],
-    ["absent keeps it", undefined, undefined, false],
-  ])("setEventAggregates startedAt: %s", async (_case, sent, written, logged) => {
-    const update = vi.fn(async () => ({ id: "e1" }));
-    const createFacts = vi.fn(async () => ({}));
-    const tx = {
-      $queryRaw: vi
-        .fn()
-        .mockResolvedValueOnce([{ id: "e1" }])
-        .mockResolvedValueOnce([{ startedAt: new Date("2026-04-01T00:00:00.000Z") }]),
-      signals: { findMany: vi.fn(async () => [{ id: "s1", revision: 2 }]) },
-      events: { update },
-      eventFacts: {
-        findFirst: vi
-          .fn()
-          .mockResolvedValueOnce({ startedAt: new Date("2026-05-01T00:00:00.000Z") })
-          .mockResolvedValueOnce(null),
-        create: createFacts,
-      },
-    };
-    const input: Record<string, unknown> = { rank: 1 };
-    if (sent !== undefined) input.startedAt = sent;
-    const res = await exec(
-      `mutation($id: String!, $input: EventAggregatesInput!, $members: [SignalRevisionInput!]!) {
-         setEventAggregates(id: $id, input: $input, members: $members) { id } }`,
-      { id: "e1", input, members: [{ id: "s1", revision: 2 }] },
-      { $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) },
-    );
-    expect(res.errors).toBeUndefined();
-    const data = (update.mock.calls[0] as unknown as [{ data: Record<string, unknown> }])[0].data;
-    expect(data.startedAt).toStrictEqual(written);
-    const facts = (createFacts.mock.calls[0] as unknown as [{ data: { startedAt: Date } }])[0].data;
-    expect(facts.startedAt).toEqual(
-      new Date(logged ? "2026-04-01T00:00:00.000Z" : "2026-05-01T00:00:00.000Z"),
-    );
   });
 
   it("API-S-11 `event { rewriteMembersHash }` validates", async () => {

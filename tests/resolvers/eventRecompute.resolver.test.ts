@@ -79,10 +79,13 @@ function eventPrisma(existing: unknown = { id: "e1" }, live = LIVE) {
     delete: vi.fn(), deleteMany: vi.fn(), upsert: vi.fn(),
   };
   // A pipeline caller's aggregates also go to the Event facts log (ADR-0021).
-  const eventFacts = { findFirst: vi.fn(async () => null), create: vi.fn(async () => ({})) };
+  const eventFacts = {
+    findFirst: vi.fn(async (): Promise<{ startedAt: Date } | null> => null),
+    create: vi.fn(async (_args: { data: Record<string, unknown> }) => ({})),
+  };
   const tx = { $queryRaw, $executeRaw: vi.fn(async () => 1), events: { update }, signals: { findMany }, signalEvents, eventFacts };
   const $transaction = vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx));
-  return { $transaction, $queryRaw, events: { update }, signals: { findMany }, signalEvents };
+  return { $transaction, $queryRaw, events: { update }, signals: { findMany }, signalEvents, eventFacts };
 }
 
 const setEventAggregates = eventResolvers.Mutation.setEventAggregates;
@@ -229,6 +232,26 @@ describe("setEventAggregates", () => {
       expect(p.$transaction).not.toHaveBeenCalled();
       expect(p.events.update).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    ["a value sets it", { startedAt: "2026-03-01T00:00:00.000Z" }, new Date("2026-03-01T00:00:00.000Z")],
+    ["null clears it", { startedAt: null }, null],
+    ["absent keeps it", {}, undefined],
+  ])("startedAt: %s", async (_label, input, written) => {
+    const p = eventPrisma();
+    await set({}, { id: "e1", input: { rank: 1, ...input } }, ctx(p));
+    expect(dataOf(p).data.startedAt).toStrictEqual(written);
+  });
+
+  it.each([
+    ["sent: the run gave the Event's onset", { startedAt: "2026-04-01T00:00:00.000Z" }, new Date("2026-04-01T00:00:00.000Z")],
+    ["absent: the last LIVE row's onset stays", {}, new Date("2026-05-01T00:00:00.000Z")],
+  ])("facts log startedAt, %s", async (_label, input, logged) => {
+    const p = eventPrisma({ id: "e1", startedAt: new Date("2026-04-01T00:00:00.000Z") });
+    p.eventFacts.findFirst.mockResolvedValueOnce({ startedAt: new Date("2026-05-01T00:00:00.000Z") });
+    await set({}, { id: "e1", input: { rank: 1, ...input } }, ctx(p, "pipeline"));
+    expect(p.eventFacts.create.mock.calls[0][0]).toMatchObject({ data: { startedAt: logged } });
   });
 
   it("API-U-68 rewriteMembersHash is written", async () => {
