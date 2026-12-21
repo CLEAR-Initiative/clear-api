@@ -247,7 +247,7 @@ describe("setEventAggregates", () => {
     expect(Object.keys(dataOf(p).data).sort()).toEqual([
       "actors", "casualties", "description", "endedAt", "endedAtAccuracy",
       "magnitude", "magnitudeUnit", "populationAffected", "populationDisplaced",
-      "rank", "rewriteMembersHash", "severity", "startedAtAccuracy", "title",
+      "rank", "rewriteMembersHash", "severity", "startedAt", "startedAtAccuracy", "title",
     ]);
   });
 });
