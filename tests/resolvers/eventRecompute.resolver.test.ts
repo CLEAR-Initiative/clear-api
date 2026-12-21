@@ -245,10 +245,11 @@ describe("setEventAggregates", () => {
   });
 
   it.each([
-    ["sent: the Event's onset after the write", { startedAt: "2026-03-01T00:00:00.000Z" }, new Date("2026-04-01T00:00:00.000Z")],
-    ["absent: the last LIVE row's onset stays", {}, new Date("2026-05-01T00:00:00.000Z")],
-  ])("facts log startedAt, %s", async (_label, input, logged) => {
-    const p = eventPrisma({ id: "e1", startedAt: new Date("2026-04-01T00:00:00.000Z") });
+    ["sent: the Event's onset after the write", { startedAt: "2026-03-01T00:00:00.000Z" }, new Date("2026-04-01T00:00:00.000Z"), new Date("2026-04-01T00:00:00.000Z")],
+    ["null: the cleared onset", { startedAt: null }, null, null],
+    ["absent: the last LIVE row's onset stays", {}, new Date("2026-04-01T00:00:00.000Z"), new Date("2026-05-01T00:00:00.000Z")],
+  ])("facts log startedAt, %s", async (_label, input, onsetAfterWrite, logged) => {
+    const p = eventPrisma({ id: "e1", startedAt: onsetAfterWrite });
     p.eventFacts.findFirst.mockResolvedValueOnce({ startedAt: new Date("2026-05-01T00:00:00.000Z") });
     await set({}, { id: "e1", input: { rank: 1, ...input } }, ctx(p, "pipeline"));
     expect(p.eventFacts.create.mock.calls[0][0]).toMatchObject({ data: { startedAt: logged } });
