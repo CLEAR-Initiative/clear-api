@@ -245,7 +245,7 @@ describe("setEventAggregates", () => {
   });
 
   it.each([
-    ["sent: the run gave the Event's onset", { startedAt: "2026-04-01T00:00:00.000Z" }, new Date("2026-04-01T00:00:00.000Z")],
+    ["sent: the Event's onset after the write", { startedAt: "2026-03-01T00:00:00.000Z" }, new Date("2026-04-01T00:00:00.000Z")],
     ["absent: the last LIVE row's onset stays", {}, new Date("2026-05-01T00:00:00.000Z")],
   ])("facts log startedAt, %s", async (_label, input, logged) => {
     const p = eventPrisma({ id: "e1", startedAt: new Date("2026-04-01T00:00:00.000Z") });

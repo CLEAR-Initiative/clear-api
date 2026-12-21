@@ -668,7 +668,6 @@ export const eventResolvers = {
         }
 
         const row = await tx.events.update({ where: { id }, data });
-        // The facts this run gave the Event (ADR-0021).
         if (isPipelineCaller(context)) {
           await writeEventFacts(
             tx,

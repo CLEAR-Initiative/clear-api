@@ -1236,8 +1236,8 @@ export const mutationTypeDef = gql`
     rewriteMembersHash: String
     """Structured event attributes, aggregated from the live members. Absolute:
     an explicit null / empty list clears a fact no live member supports."""
-    startedAt: String
     endedAt: String
+    startedAt: String
     startedAtAccuracy: DateAccuracy
     endedAtAccuracy: DateAccuracy
     magnitude: Float
