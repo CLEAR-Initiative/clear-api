@@ -139,8 +139,8 @@ interface EventAggregatesInput {
   rewriteMembersHash?: string | null;
   // Absolute writes from the pipeline recompute: null/[] clears a fact no live
   // member supports any more.
-  startedAt?: string | null;
   endedAt?: string | null;
+  startedAt?: string | null;
   startedAtAccuracy?: DateAccuracy | null;
   endedAtAccuracy?: DateAccuracy | null;
   magnitude?: number | null;
@@ -674,8 +674,8 @@ export const eventResolvers = {
             id,
             { runKind: args.runKind, pipelineVersion: args.pipelineVersion, runId: args.runId },
             {
-              startedAt: input.startedAt !== undefined,
-              startedAtAccuracy: input.startedAtAccuracy !== undefined,
+              startedAt: data.startedAt !== undefined,
+              startedAtAccuracy: data.startedAtAccuracy !== undefined,
             },
           );
         }
