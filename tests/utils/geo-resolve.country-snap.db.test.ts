@@ -26,7 +26,9 @@ const declaredCountry = `snap-country-declared-${suffix}`;
 const neighbour = `snap-country-neighbour-${suffix}`;
 const state = `snap-state-${suffix}`;
 const district = `snap-district-${suffix}`;
-const seeded = [declaredCountry, neighbour, state, district];
+const neighbourDistrict = `snap-neighbour-district-${suffix}`;
+const stripCountry = `snap-country-strip-${suffix}`;
+const seeded = [declaredCountry, neighbour, neighbourDistrict, state, district, stripCountry];
 
 /**
  * The shared border. West of it is the declared country, east of it the
@@ -40,6 +42,10 @@ const metersEastOfBorder = (meters: number) => BORDER_LNG + meters / METERS_PER_
 
 /** The 43 m of the Adikong case, which must be treated as boundary noise. */
 const JUST_OUTSIDE_LNG = metersEastOfBorder(43);
+/** Just inside the 500 m cutoff, which must still move. */
+const JUST_INSIDE_CUTOFF_LNG = metersEastOfBorder(450);
+/** Just outside the 500 m cutoff, which must not move. */
+const JUST_OUTSIDE_CUTOFF_LNG = metersEastOfBorder(550);
 /** Past the 500 m tolerance: a real cross-border event that must not move. */
 const FAR_OUTSIDE_LNG = metersEastOfBorder(3900);
 /** Well inside the declared country, where nothing should happen. */
@@ -69,8 +75,16 @@ describeIfDb("createPointLocation — a point just outside its declared country"
       "POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))");
     await insertArea(district, 2, state, [state, declaredCountry],
       "POLYGON((0.5 0, 1 0, 1 1, 0.5 1, 0.5 0))");
-    // The neighbour, east of the shared meridian.
+    // The neighbour, east of the shared meridian. Its district deliberately
+    // crosses the meridian, the way two boundary sets overlap in real data, so
+    // it contains coordinates that belong to the declared country.
     await insertArea(neighbour, 0, null, [], "POLYGON((1 0, 2 0, 2 1, 1 1, 1 0))");
+    await insertArea(neighbourDistrict, 2, neighbour, [neighbour],
+      "POLYGON((0.99 0, 1.5 0, 1.5 1, 0.99 1, 0.99 0))");
+    // A country of two parts: a strip about 200 m wide, and a mainland 111 km
+    // east of it. The inset deletes the strip and keeps the mainland.
+    await insertArea(stripCountry, 0, null, [],
+      "MULTIPOLYGON(((0 2, 0.0018 2, 0.0018 2.02, 0 2.02, 0 2)),((1 2, 1.5 2, 1.5 2.5, 1 2.5, 1 2)))");
   });
 
   afterAll(async () => {
@@ -106,6 +120,21 @@ describeIfDb("createPointLocation — a point just outside its declared country"
     expect(await snapIntoDeclaredCountry(prisma, LAT, FAR_OUTSIDE_LNG, declaredCountry)).toBeNull();
   });
 
+  it("moves a point 450 m out, just inside the cutoff", async () => {
+    const snapped = await snapIntoDeclaredCountry(
+      prisma, LAT, JUST_INSIDE_CUTOFF_LNG, declaredCountry,
+    );
+    expect(snapped).not.toBeNull();
+    expect(snapped!.movedMeters).toBeGreaterThan(600);
+    expect(snapped!.movedMeters).toBeLessThan(700);
+  });
+
+  it("leaves a point 550 m out, just outside the cutoff", async () => {
+    expect(
+      await snapIntoDeclaredCountry(prisma, LAT, JUST_OUTSIDE_CUTOFF_LNG, declaredCountry),
+    ).toBeNull();
+  });
+
   it("leaves the point alone when the id is not an admin-0 row", async () => {
     expect(await snapIntoDeclaredCountry(prisma, LAT, JUST_OUTSIDE_LNG, district)).toBeNull();
   });
@@ -139,6 +168,28 @@ describeIfDb("createPointLocation — a point just outside its declared country"
       SELECT ST_X("geometry") AS lng FROM "locations" WHERE id = ${point.id}
     `;
     expect(row!.lng).toBeLessThan(BORDER_LNG);
+  });
+
+  it("does not move a point onto a far part of the country when the near part is too narrow", async () => {
+    const nearTheStrip = 0.0018 + 43 / METERS_PER_DEGREE_LNG;
+
+    const snapped = await snapIntoDeclaredCountry(prisma, 2.01, nearTheStrip, stripCountry);
+
+    expect(snapped).toBeNull();
+  });
+
+  it("parents a moved point inside the declared country, not the neighbour's district", async () => {
+    const point = await createPointLocation(
+      prisma, LAT, JUST_OUTSIDE_LNG, undefined, declaredCountry,
+    );
+    createdPoints.push(point.id);
+
+    const [row] = await prisma.$queryRaw<{ parent_id: string; ancestor_ids: string[] }[]>`
+      SELECT "parent_id", "ancestor_ids" FROM "locations" WHERE id = ${point.id}
+    `;
+    expect(row!.parent_id).toBe(district);
+    expect(row!.ancestor_ids).not.toContain(neighbour);
+    expect(row!.ancestor_ids).not.toContain(neighbourDistrict);
   });
 
   it("parents the point to the neighbour when no declared country is sent", async () => {

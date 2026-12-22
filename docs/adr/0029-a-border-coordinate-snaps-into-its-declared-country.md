@@ -68,6 +68,25 @@ what gets stored.
 - **The move is recorded.** `createPointLocation` logs the original
   coordinate, the distance moved and the declared country, so a coordinate
   that moved can be told from one that did not.
+- **The move is bounded, and the bound is what keeps it safe.** A legitimate
+  snap moves at most the gate's 500 m plus the 200 m inset, so a result
+  further than 700 m away is refused. This is not defensive padding. The inset
+  deletes any component narrower than twice itself, and `ST_ClosestPoint` then
+  answers with whatever component survives. Measured: a coordinate 43 m off a
+  200 m-wide coastal strip snapped **111.2 km inland**, because the strip
+  vanished and the mainland did not. The 500 m gate cannot see this, because
+  it measures the original polygon. Containment cannot see it either — the
+  far coordinate is still inside the country. Only the distance bound catches
+  it. Both reviewers on PR #436 raised this independently.
+- **A moved coordinate resolves its parent inside the declared country only.**
+  Overlapping boundary sets mean several countries can contain a coordinate
+  near a border, and `resolveLatLngToLocation` orders by level alone. Without
+  a country filter a neighbour's district (A2) beats the right country's state
+  (A1). Two equal-level matches are picked arbitrarily. Either outcome hands
+  the coordinate back to the neighbour this change exists to avoid. So
+  `resolveLatLngToLocation` and `resolveContainingAdminArea` take an optional
+  country, and a snapped coordinate is resolved within that country's subtree.
+  A coordinate that did not move is resolved exactly as before.
 
 ## What this does not do
 

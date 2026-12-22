@@ -22,18 +22,23 @@ export async function resolveLatLngToLocation(
   prisma: PrismaClient,
   lat: number,
   lng: number,
+  withinCountryId?: string,
 ): Promise<ResolvedLocation | null> {
   // Phase 1: smallest admin polygon (A2 > A1 > A0) that contains the point.
-  const contained = await resolveContainingAdminArea(prisma, lat, lng);
+  const contained = await resolveContainingAdminArea(prisma, lat, lng, withinCountryId);
   if (contained) return contained;
 
   // Phase 2: nearest admin polygon within 50km (handles points just outside
   // any polygon — coastal/border slivers in OCHA boundary data).
+  const inCountry = withinCountryId
+    ? Prisma.sql`AND ("id" = ${withinCountryId} OR ${withinCountryId} = ANY("ancestor_ids"))`
+    : Prisma.empty;
   const nearbyRows = await prisma.$queryRaw<ResolvedLocation[]>`
     SELECT id, name, level
     FROM "locations"
     WHERE "geometry" IS NOT NULL
       AND level < 4
+      ${inCountry}
       AND ST_DWithin("geometry", ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography, 50000)
     ORDER BY level DESC, ST_Distance("geometry", ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography) ASC
     LIMIT 1
@@ -52,12 +57,22 @@ export async function resolveContainingAdminArea(
   prisma: PrismaClient,
   lat: number,
   lng: number,
+  withinCountryId?: string,
 ): Promise<ResolvedLocation | null> {
+  // Neighbouring boundary sets overlap, so more than one country can contain a
+  // point near a border. `ORDER BY level DESC` then picks the deepest match
+  // across every country: a neighbour's district (A2) beats the right
+  // country's state (A1). When the caller knows which country the point
+  // belongs to, confine the search to that country's subtree.
+  const inCountry = withinCountryId
+    ? Prisma.sql`AND ("id" = ${withinCountryId} OR ${withinCountryId} = ANY("ancestor_ids"))`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<ResolvedLocation[]>`
     SELECT id, name, level
     FROM "locations"
     WHERE "geometry" IS NOT NULL
       AND level < 4
+      ${inCountry}
       AND ST_Contains("geometry"::geometry, ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326))
     ORDER BY level DESC
     LIMIT 1
@@ -89,6 +104,13 @@ const DECLARED_COUNTRY_SNAP_METERS = 500;
  * the same way. `district-town-seed.ts` insets by the same 200 m.
  */
 const SNAP_INSET_METERS = 200;
+
+/**
+ * The furthest a snap may move a coordinate: the gate's distance plus the
+ * inset. A legitimate snap moves at most that far — the Adikong one moved
+ * 242.9 m, which is its 43 m gap plus the 200 m inset.
+ */
+const MAX_SNAP_METERS = DECLARED_COUNTRY_SNAP_METERS + SNAP_INSET_METERS;
 
 /** A coordinate moved into the country its source declared. */
 interface SnappedPoint {
@@ -139,9 +161,17 @@ export async function snapIntoDeclaredCountry(
     SELECT ST_Y(snapped.g) AS lat,
            ST_X(snapped.g) AS lng,
            ST_Distance(snapped.g::geography, pt.g::geography) AS "movedMeters"
-    FROM snapped, pt
+    FROM snapped, pt, target
     WHERE snapped.g IS NOT NULL
       AND NOT ST_IsEmpty(snapped.g)
+      -- The inset deletes a component narrower than twice the inset, and
+      -- ST_ClosestPoint then returns a point on whatever component survives.
+      -- Measured: a point 43 m off a 200 m-wide coastal strip snapped 111.3 km
+      -- inland, because the strip vanished and the mainland did not. The gate
+      -- above cannot see that, because it measures the ORIGINAL polygon. So
+      -- bound the move itself, and require the result to be in the country.
+      AND ST_Distance(snapped.g::geography, pt.g::geography) <= ${MAX_SNAP_METERS}
+      AND ST_Contains(target.geom::geometry, snapped.g)
   `;
   return rows[0] ?? null;
 }
@@ -212,8 +242,13 @@ export async function createPointLocation(
   const pointLat = snapped?.lat ?? lat;
   const pointLng = snapped?.lng ?? lng;
 
-  // Resolve parent location (most granular existing: district > state > country)
-  const parent = await resolveLatLngToLocation(prisma, pointLat, pointLng);
+  // Resolve parent location (most granular existing: district > state > country).
+  // A moved coordinate resolves inside the declared country only: it sits within
+  // metres of a border where polygons overlap, so an unconfined lookup can hand
+  // it a neighbour's district, which is the problem this was meant to fix.
+  const parent = await resolveLatLngToLocation(
+    prisma, pointLat, pointLng, snapped ? countryLocationId : undefined,
+  );
   const parentId = parent?.id ?? null;
 
   // Reuse a nearby A4 if one exists with the same parent. The
