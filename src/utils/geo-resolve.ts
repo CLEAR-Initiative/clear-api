@@ -22,18 +22,23 @@ export async function resolveLatLngToLocation(
   prisma: PrismaClient,
   lat: number,
   lng: number,
+  withinCountryId?: string,
 ): Promise<ResolvedLocation | null> {
   // Phase 1: smallest admin polygon (A2 > A1 > A0) that contains the point.
-  const contained = await resolveContainingAdminArea(prisma, lat, lng);
+  const contained = await resolveContainingAdminArea(prisma, lat, lng, withinCountryId);
   if (contained) return contained;
 
   // Phase 2: nearest admin polygon within 50km (handles points just outside
   // any polygon — coastal/border slivers in OCHA boundary data).
+  const inCountry = withinCountryId
+    ? Prisma.sql`AND ("id" = ${withinCountryId} OR ${withinCountryId} = ANY("ancestor_ids"))`
+    : Prisma.empty;
   const nearbyRows = await prisma.$queryRaw<ResolvedLocation[]>`
     SELECT id, name, level
     FROM "locations"
     WHERE "geometry" IS NOT NULL
       AND level < 4
+      ${inCountry}
       AND ST_DWithin("geometry", ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography, 50000)
     ORDER BY level DESC, ST_Distance("geometry", ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography) ASC
     LIMIT 1
@@ -52,15 +57,121 @@ export async function resolveContainingAdminArea(
   prisma: PrismaClient,
   lat: number,
   lng: number,
+  withinCountryId?: string,
 ): Promise<ResolvedLocation | null> {
+  // Neighbouring boundary sets overlap, so more than one country can contain a
+  // point near a border. `ORDER BY level DESC` then picks the deepest match
+  // across every country: a neighbour's district (A2) beats the right
+  // country's state (A1). When the caller knows which country the point
+  // belongs to, confine the search to that country's subtree.
+  const inCountry = withinCountryId
+    ? Prisma.sql`AND ("id" = ${withinCountryId} OR ${withinCountryId} = ANY("ancestor_ids"))`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<ResolvedLocation[]>`
     SELECT id, name, level
     FROM "locations"
     WHERE "geometry" IS NOT NULL
       AND level < 4
+      ${inCountry}
       AND ST_Contains("geometry"::geometry, ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326))
     ORDER BY level DESC
     LIMIT 1
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * How far a coordinate may sit outside the country its source declares
+ * before we stop treating the gap as boundary noise.
+ *
+ * Boundary sets disagree at the metre scale. ACLED placed an air strike at
+ * Adikong, in El Geneina, West Darfur, at 13.4611, 22.2303; OSM agrees it is
+ * in Sudan; our own polygons put it 43 m outside Sudan and inside Chad. The
+ * Signal was then filed under Chad, `recordUnresolvedPlaceName` refused the
+ * place name, and grouping made an isolated Event (clear #2236).
+ *
+ * 500 m keeps that case and the 11 m Dataminr ones, and leaves alone the two
+ * Signals 1.3 km and 3.9 km out — at that range a cross-border Event is a
+ * real possibility and moving it would invent a fact.
+ */
+const DECLARED_COUNTRY_SNAP_METERS = 500;
+
+/**
+ * How far inside the polygon a snapped coordinate lands.
+ *
+ * It cannot land *on* the boundary: `ST_Contains` tests the interior, so a
+ * coordinate on the line belongs to no polygon and parent resolution fails
+ * the same way. `district-town-seed.ts` insets by the same 200 m.
+ */
+const SNAP_INSET_METERS = 200;
+
+/**
+ * The furthest a snap may move a coordinate: the gate's distance plus the
+ * inset. A legitimate snap moves at most that far — the Adikong one moved
+ * 242.9 m, which is its 43 m gap plus the 200 m inset.
+ */
+const MAX_SNAP_METERS = DECLARED_COUNTRY_SNAP_METERS + SNAP_INSET_METERS;
+
+/** A coordinate moved into the country its source declared. */
+interface SnappedPoint {
+  lat: number;
+  lng: number;
+  movedMeters: number;
+}
+
+/**
+ * Move a coordinate just inside `countryLocationId` when it falls outside it
+ * by no more than `DECLARED_COUNTRY_SNAP_METERS`, or null to leave it alone.
+ *
+ * Null covers every case where moving would be wrong or impossible: the
+ * country already contains the coordinate, it is too far away, the id is not
+ * an admin-0 row, or that row has no geometry.
+ *
+ * The test is "the declared country does not contain it", not "another
+ * country does". Neighbouring boundary sets overlap — after the snap above,
+ * Sudan *and* Chad both contain the Adikong coordinate — so asking which
+ * other country claims it answers the wrong question.
+ */
+export async function snapIntoDeclaredCountry(
+  prisma: PrismaClient,
+  lat: number,
+  lng: number,
+  countryLocationId: string,
+): Promise<SnappedPoint | null> {
+  const rows = await prisma.$queryRaw<SnappedPoint[]>`
+    WITH target AS (
+      SELECT "geometry" AS geom
+      FROM "locations"
+      WHERE "id" = ${countryLocationId}
+        AND level = 0
+        AND "geometry" IS NOT NULL
+    ),
+    pt AS (
+      SELECT ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326) AS g
+    ),
+    snapped AS (
+      SELECT ST_ClosestPoint(
+               ST_Buffer(target.geom::geography, ${-SNAP_INSET_METERS})::geometry,
+               pt.g
+             ) AS g
+      FROM target, pt
+      WHERE NOT ST_Contains(target.geom::geometry, pt.g)
+        AND ST_DWithin(target.geom::geography, pt.g::geography, ${DECLARED_COUNTRY_SNAP_METERS})
+    )
+    SELECT ST_Y(snapped.g) AS lat,
+           ST_X(snapped.g) AS lng,
+           ST_Distance(snapped.g::geography, pt.g::geography) AS "movedMeters"
+    FROM snapped, pt, target
+    WHERE snapped.g IS NOT NULL
+      AND NOT ST_IsEmpty(snapped.g)
+      -- The inset deletes a component narrower than twice the inset, and
+      -- ST_ClosestPoint then returns a point on whatever component survives.
+      -- Measured: a point 43 m off a 200 m-wide coastal strip snapped 111.3 km
+      -- inland, because the strip vanished and the mainland did not. The gate
+      -- above cannot see that, because it measures the ORIGINAL polygon. So
+      -- bound the move itself, and require the result to be in the country.
+      AND ST_Distance(snapped.g::geography, pt.g::geography) <= ${MAX_SNAP_METERS}
+      AND ST_Contains(target.geom::geometry, snapped.g)
   `;
   return rows[0] ?? null;
 }
@@ -101,6 +212,11 @@ const PLACE_NAME_MAX_CHARS = 80;
  * @param name  Human-readable name (e.g., geoparser candidate name).
  *              Used only when a fresh row is created — reused rows keep
  *              their original name.
+ * @param countryLocationId  The admin-0 row the source says the point is in.
+ *              A point up to `DECLARED_COUNTRY_SNAP_METERS` outside it is
+ *              moved just inside before the parent is resolved, so metre-scale
+ *              boundary disagreement does not file the point under the
+ *              neighbouring country. Omit it to keep the point as given.
  * @returns     The created or reused location row.
  */
 export async function createPointLocation(
@@ -108,9 +224,31 @@ export async function createPointLocation(
   lat: number,
   lng: number,
   name?: string,
+  countryLocationId?: string,
 ): Promise<ResolvedLocation> {
-  // Resolve parent location (most granular existing: district > state > country)
-  const parent = await resolveLatLngToLocation(prisma, lat, lng);
+  // A coordinate a few metres outside the country its source declared is
+  // moved just inside it first, so the parent chain below reads that country
+  // rather than the neighbour whose polygon happens to claim the gap.
+  const snapped = countryLocationId
+    ? await snapIntoDeclaredCountry(prisma, lat, lng, countryLocationId)
+    : null;
+  if (snapped) {
+    console.log(
+      `[createPointLocation] Moved (${lat.toFixed(4)}, ${lng.toFixed(4)}) ` +
+      `${snapped.movedMeters.toFixed(0)}m to (${snapped.lat.toFixed(4)}, ${snapped.lng.toFixed(4)}), ` +
+      `inside declared country ${countryLocationId}`,
+    );
+  }
+  const pointLat = snapped?.lat ?? lat;
+  const pointLng = snapped?.lng ?? lng;
+
+  // Resolve parent location (most granular existing: district > state > country).
+  // A moved coordinate resolves inside the declared country only: it sits within
+  // metres of a border where polygons overlap, so an unconfined lookup can hand
+  // it a neighbour's district, which is the problem this was meant to fix.
+  const parent = await resolveLatLngToLocation(
+    prisma, pointLat, pointLng, snapped ? countryLocationId : undefined,
+  );
   const parentId = parent?.id ?? null;
 
   // Reuse a nearby A4 if one exists with the same parent. The
@@ -138,12 +276,12 @@ export async function createPointLocation(
       AND name NOT LIKE '% via %'
       AND ST_DWithin(
             "geometry"::geography,
-            ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography,
+            ST_SetSRID(ST_MakePoint(${pointLng}, ${pointLat}), 4326)::geography,
             ${A4_REUSE_RADIUS_METERS}
           )
     ORDER BY ST_Distance(
               "geometry"::geography,
-              ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)::geography
+              ST_SetSRID(ST_MakePoint(${pointLng}, ${pointLat}), 4326)::geography
             ) ASC
     LIMIT 1
   `;
@@ -151,7 +289,7 @@ export async function createPointLocation(
     const reused = nearbyReuse[0];
     console.log(
       `[createPointLocation] Reused "${reused.name}" (level 4, id=${reused.id}) within ` +
-      `${A4_REUSE_RADIUS_METERS}m of (${lat.toFixed(4)}, ${lng.toFixed(4)}) → parent: ${parent?.name ?? "none"}`,
+      `${A4_REUSE_RADIUS_METERS}m of (${pointLat.toFixed(4)}, ${pointLng.toFixed(4)}) → parent: ${parent?.name ?? "none"}`,
     );
     return reused;
   }
@@ -160,11 +298,11 @@ export async function createPointLocation(
   const ancestorIds = parentId ? await computeAncestorIds(prisma, parentId) : [];
 
   const id = randomUUID();
-  const locationName = name ?? `Point ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  const locationName = name ?? `Point ${pointLat.toFixed(4)}, ${pointLng.toFixed(4)}`;
 
   await prisma.$executeRaw`
     INSERT INTO "locations" ("id", "name", "level", "parent_id", "ancestor_ids", "geometry")
-    VALUES (${id}, ${locationName}, 4, ${parentId}, ${ancestorIds}, ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326))
+    VALUES (${id}, ${locationName}, 4, ${parentId}, ${ancestorIds}, ST_SetSRID(ST_MakePoint(${pointLng}, ${pointLat}), 4326))
   `;
 
   console.log(`[createPointLocation] Created "${locationName}" (level 4) → parent: ${parent?.name ?? "none"}`);

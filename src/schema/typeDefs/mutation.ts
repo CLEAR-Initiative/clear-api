@@ -1208,6 +1208,15 @@ export const mutationTypeDef = gql`
     is supplied. When omitted, the resolver falls back to a coord-based
     label like \`Point 15.6280, 30.2156\`."""
     pointName: String
+    """The admin-0 location id the source says this point is in. A \`lat\`/\`lng\`
+    up to 500 m outside that country is moved just inside it before the L4
+    point's parent is resolved, because neighbouring boundary sets disagree at
+    the metre scale: a coordinate ACLED, OSM and the source all call Sudanese
+    can sit 43 m outside our Sudan polygon and inside Chad, which files the
+    Signal under Chad (clear #2236). A point further out than that is left
+    alone, since a real cross-border event must stay where it happened.
+    Ignored when \`locationId\` is supplied."""
+    countryLocationId: String
   }
 
   input SignalRevisionInput {
@@ -1288,6 +1297,15 @@ export const mutationTypeDef = gql`
     lng: Float
     geoparsedData: JSON
     pointName: String
+    """The admin-0 location id the source says this point is in. A \`lat\`/\`lng\`
+    up to 500 m outside that country is moved just inside it before the L4
+    point's parent is resolved, because neighbouring boundary sets disagree at
+    the metre scale: a coordinate ACLED, OSM and the source all call Sudanese
+    can sit 43 m outside our Sudan polygon and inside Chad, which files the
+    Signal under Chad (clear #2236). A point further out than that is left
+    alone, since a real cross-border event must stay where it happened.
+    Ignored when \`locationId\` is supplied."""
+    countryLocationId: String
   }
 
   input CreateEventInput {

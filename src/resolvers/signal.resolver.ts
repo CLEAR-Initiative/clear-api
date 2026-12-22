@@ -155,6 +155,10 @@ interface CreateSignalInput {
    *  omitted; the signal `title` is never used here so headline-style
    *  paragraphs don't leak into the locations table. */
   pointName?: string;
+  /** The admin-0 location id the source says the point is in. A lat/lng just
+   *  outside that country is moved inside it before the L4 point's parent is
+   *  resolved — see `createPointLocation` (clear #2236). */
+  countryLocationId?: string;
   /** The clear-pipeline git SHA and Dagster run id, kept on the Signal's
    *  location Outcome (ADR-0020). */
   pipelineVersion?: string | null;
@@ -197,6 +201,8 @@ interface UpdateSignalContentInput {
   lng?: number;
   geoparsedData?: Record<string, unknown>;
   pointName?: string;
+  /** Same meaning as on CreateSignalInput. */
+  countryLocationId?: string;
 }
 
 /** Date column from an ISO string, keeping absent (undefined) and cleared
@@ -234,16 +240,19 @@ async function assertCountryLocations(
  *  fresh signal does. */
 async function resolveLocationId(
   context: Context,
-  { locationId, lat, lng, pointName }: {
+  { locationId, lat, lng, pointName, countryLocationId }: {
     locationId?: string;
     lat?: number;
     lng?: number;
     pointName?: string;
+    countryLocationId?: string;
   },
 ): Promise<string | undefined> {
   if (locationId) return locationId;
   if (lat != null && lng != null) {
-    const pointLoc = await createPointLocation(context.prisma, lat, lng, pointName ?? undefined);
+    const pointLoc = await createPointLocation(
+      context.prisma, lat, lng, pointName ?? undefined, countryLocationId ?? undefined,
+    );
     return pointLoc.id;
   }
   return undefined;
@@ -525,6 +534,7 @@ export const signalResolvers = {
         lat: input.lat,
         lng: input.lng,
         pointName: input.pointName,
+        countryLocationId: input.countryLocationId,
       });
 
       const collectedAt = input.collectedAt ? new Date(input.collectedAt) : new Date();
@@ -1096,6 +1106,7 @@ export const signalResolvers = {
               lat: input.lat,
               lng: input.lng,
               pointName: input.pointName,
+              countryLocationId: input.countryLocationId,
             });
             locationResolved = true;
           }

@@ -3423,6 +3423,17 @@ Nominatim lookup failed, so audit views show `al-Obeid (unresolved)`
 instead of the signal's full paragraph. Ignored when `locationId`
 is supplied. When omitted, the resolver falls back to a coord-based
 label like `Point 15.6280, 30.2156`.</td>
+  </tr><tr>
+    <td><code>countryLocationId</code></td>
+    <td><code>String</code></td>
+    <td>The admin-0 location id the source says this point is in. A `lat`/`lng`
+up to 500 m outside that country is moved just inside it before the L4
+point's parent is resolved, because neighbouring boundary sets disagree at
+the metre scale: a coordinate ACLED, OSM and the source all call Sudanese
+can sit 43 m outside our Sudan polygon and inside Chad, which files the
+Signal under Chad (clear #2236). A point further out than that is left
+alone, since a real cross-border event must stay where it happened.
+Ignored when `locationId` is supplied.</td>
   </tr></tbody></table><h3 id="type-createteaminput"><code>CreateTeamInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>organisationId</code></td>
     <td><code>String!</code></td>
@@ -5098,6 +5109,17 @@ when no explicit originId/destinationId/locationId resolved.</td>
     <td><code>pointName</code></td>
     <td><code>String</code></td>
     <td>—</td>
+  </tr><tr>
+    <td><code>countryLocationId</code></td>
+    <td><code>String</code></td>
+    <td>The admin-0 location id the source says this point is in. A `lat`/`lng`
+up to 500 m outside that country is moved just inside it before the L4
+point's parent is resolved, because neighbouring boundary sets disagree at
+the metre scale: a coordinate ACLED, OSM and the source all call Sudanese
+can sit 43 m outside our Sudan polygon and inside Chad, which files the
+Signal under Chad (clear #2236). A point further out than that is left
+alone, since a real cross-border event must stay where it happened.
+Ignored when `locationId` is supplied.</td>
   </tr></tbody></table><h3 id="type-updateteaminput"><code>UpdateTeamInput</code> <span class="type-badge">input</span></h3><table class="ref-table"><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody><tr>
     <td><code>name</code></td>
     <td><code>String</code></td>
