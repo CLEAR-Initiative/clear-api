@@ -192,13 +192,19 @@ describeIfDb("createPointLocation — a point just outside its declared country"
     expect(row!.ancestor_ids).not.toContain(neighbourDistrict);
   });
 
-  it("parents the point to the neighbour when no declared country is sent", async () => {
+  it("parents the point into the neighbour when no declared country is sent", async () => {
     const point = await createPointLocation(prisma, LAT, JUST_OUTSIDE_LNG);
     createdPoints.push(point.id);
 
-    const [row] = await prisma.$queryRaw<{ parent_id: string }[]>`
-      SELECT "parent_id" FROM "locations" WHERE id = ${point.id}
+    const [row] = await prisma.$queryRaw<{ parent_id: string; ancestor_ids: string[] }[]>`
+      SELECT "parent_id", "ancestor_ids" FROM "locations" WHERE id = ${point.id}
     `;
-    expect(row!.parent_id).toBe(neighbour);
+    // The deepest containing polygon wins, and the neighbour's district
+    // crosses the border, so it beats the neighbour's own country row. That is
+    // the harm this ticket is about: the same coordinate with a declared
+    // country lands in `district` instead, as the test above asserts.
+    expect(row!.parent_id).toBe(neighbourDistrict);
+    expect(row!.ancestor_ids).toContain(neighbour);
+    expect(row!.ancestor_ids).not.toContain(declaredCountry);
   });
 });
