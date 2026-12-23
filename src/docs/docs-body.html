@@ -2561,6 +2561,12 @@ sits under any of them or under `locationId`. An empty list is no filter.</td>
     <td>Glide codes — alert event must contain at least one of these in its
 `types` array. Case-sensitive.</td>
   </tr><tr>
+    <td><code>sourceNames</code></td>
+    <td><code>[String!]</code></td>
+    <td>Restrict to alerts whose event has at least one linked signal whose source name
+is in this list (e.g. [&quot;acled&quot;,&quot;gdacs&quot;]). Retracted signals, and signals
+the caller may not read, do not count. An empty list is no filter.</td>
+  </tr><tr>
     <td><code>severityMin</code></td>
     <td><code>Int</code></td>
     <td>Inclusive lower bound on event severity (1-5). Mutually exclusive with
@@ -3658,6 +3664,12 @@ them or under `locationId`. An empty list is no filter.</td>
     <td><code>eventTypes</code></td>
     <td><code>[String!]</code></td>
     <td>—</td>
+  </tr><tr>
+    <td><code>sourceNames</code></td>
+    <td><code>[String!]</code></td>
+    <td>Restrict to events with at least one linked signal whose source name
+is in this list (e.g. [&quot;acled&quot;,&quot;gdacs&quot;]). Retracted signals, and signals
+the caller may not read, do not count. An empty list is no filter.</td>
   </tr><tr>
     <td><code>severityMin</code></td>
     <td><code>Int</code></td>
