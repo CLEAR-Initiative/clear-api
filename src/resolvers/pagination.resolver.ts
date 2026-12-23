@@ -116,11 +116,13 @@ interface CommonFilter {
   includeDummy?: boolean | null;
 }
 
-interface AlertsFilter extends CommonFilter {
+interface AlertsFilter extends EventsFilter {
   status?: AlertStatus | null;
 }
 
-interface EventsFilter extends CommonFilter {}
+interface EventsFilter extends CommonFilter {
+  sourceNames?: string[] | null;
+}
 
 interface SignalsFilter extends Omit<CommonFilter, "eventTypes"> {
   sourceNames?: string[] | null;
@@ -195,6 +197,7 @@ async function locationWhereForSignal(
 async function buildEventsWhere(
   prisma: Context["prisma"],
   f: EventsFilter,
+  signalScope: SignalScope,
 ): Promise<Prisma.eventsWhereInput> {
   const ands: Prisma.eventsWhereInput[] = [];
 
@@ -208,6 +211,14 @@ async function buildEventsWhere(
   if (sev) ands.push(sev);
   const dt = dateFilter(f.from, f.to);
   if (dt) ands.push({ firstSignalCreatedAt: dt });
+
+  if (f.sourceNames && f.sourceNames.length > 0) {
+    const signal = withSignalScope(signalScope, {
+      retracted: false,
+      source: { name: { in: f.sourceNames } },
+    });
+    ands.push({ signalEvents: { some: { signal } } });
+  }
 
   if (f.teamId) {
     const teamScope = await buildEventLocationFilterForTeam(prisma, f.teamId);
@@ -254,13 +265,14 @@ async function buildSignalsWhere(
 async function buildAlertsWhere(
   prisma: Context["prisma"],
   f: AlertsFilter,
+  signalScope: SignalScope,
 ): Promise<Prisma.alertsWhereInput> {
   const ands: Prisma.alertsWhereInput[] = [];
 
   if (f.status) ands.push({ status: f.status });
 
   // All event-side filters are pushed under `event: { ... }`.
-  const eventFilter = await buildEventsWhere(prisma, f);
+  const eventFilter = await buildEventsWhere(prisma, f, signalScope);
   if (eventFilter && Object.keys(eventFilter).length > 0) {
     ands.push({ event: eventFilter });
   }
@@ -498,10 +510,10 @@ export async function computeEntityStats(
   if (groupBy === "none") {
     let total: number;
     if (input.entity === "alert") {
-      const where = await buildAlertsWhere(prisma, input as AlertsFilter);
+      const where = await buildAlertsWhere(prisma, input as AlertsFilter, signalScope);
       total = await prisma.alerts.count({ where });
     } else if (input.entity === "event") {
-      const where = await buildEventsWhere(prisma, input as EventsFilter);
+      const where = await buildEventsWhere(prisma, input as EventsFilter, signalScope);
       total = await prisma.events.count({ where });
     } else {
       // AND, not spread: buildSignalsWhere can set `sourceId` from a
@@ -587,7 +599,7 @@ export const paginationResolvers = {
     ) => {
       requireContentReader(context);
       const input = args.input ?? {};
-      const where = await buildAlertsWhere(context.prisma, input);
+      const where = await buildAlertsWhere(context.prisma, input, context.signalScope);
       const limit = clampLimit(input.limit);
       const offset = clampOffset(input.offset);
 
@@ -625,7 +637,7 @@ export const paginationResolvers = {
     ) => {
       requireContentReader(context);
       const input = args.input ?? {};
-      const where = await buildEventsWhere(context.prisma, input);
+      const where = await buildEventsWhere(context.prisma, input, context.signalScope);
       const limit = clampLimit(input.limit);
       const offset = clampOffset(input.offset);
 

@@ -82,6 +82,10 @@ export const paginationTypeDef = gql`
     """Glide codes — alert event must contain at least one of these in its
     \`types\` array. Case-sensitive."""
     eventTypes: [String!]
+    """Restrict to alerts whose event has at least one linked signal whose source name
+    is in this list (e.g. ["acled","gdacs"]). Retracted signals, and signals
+    the caller may not read, do not count. An empty list is no filter."""
+    sourceNames: [String!]
     """Inclusive lower bound on event severity (1-5). Mutually exclusive with
     \`severities\`."""
     severityMin: Int
@@ -125,6 +129,10 @@ export const paginationTypeDef = gql`
     them or under \`locationId\`. An empty list is no filter."""
     locationIds: [String!]
     eventTypes: [String!]
+    """Restrict to events with at least one linked signal whose source name
+    is in this list (e.g. ["acled","gdacs"]). Retracted signals, and signals
+    the caller may not read, do not count. An empty list is no filter."""
+    sourceNames: [String!]
     severityMin: Int
     severityMax: Int
     """Exact severities to match (1-5), e.g. [1, 5] for "only the mildest and
